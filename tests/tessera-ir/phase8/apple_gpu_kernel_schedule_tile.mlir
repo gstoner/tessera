@@ -6,7 +6,9 @@
 // carrying the schedule hash (NativeAppleGPUKernel.h).
 // RUN: tessera-opt --tessera-graph-to-schedule --split-input-file %s | FileCheck %s --check-prefix=SCHEDULE
 // RUN: tessera-opt --tessera-graph-to-schedule --tessera-schedule-to-tile --split-input-file %s | FileCheck %s --check-prefix=TILE
-// RUN: tessera-opt --tessera-graph-to-schedule --tessera-schedule-to-tile --tile-to-apple_gpu=value=true --split-input-file %s | FileCheck %s --check-prefix=TARGET
+// RUN: %if tessera-apple-backend %{ tessera-opt --tessera-graph-to-schedule --tessera-schedule-to-tile --tile-to-apple_gpu=value=true --split-input-file %s | FileCheck %s --check-prefix=TARGET %}
+// The SCHEDULE and TILE runs are host-free; the TARGET run needs the Apple
+// backend's value lowering, so it runs only where tessera-opt registers it.
 
 module attributes {tessera.target = "apple_gpu", tessera.arch = "apple_gpu", tessera.launch_bindings = ["a", "b", "x"]} {
   func.func @tri_solve(%a: tensor<4x4xf32>, %b: tensor<4x3xf32>) -> tensor<4x3xf32> {

@@ -40,6 +40,33 @@ def _rocm_launch_target() -> str:
 def _rocm_consumer(name: str) -> str:
     return f"rocm.{_rocm_launch_target()[len('rocm_'):]}_{name}"
 
+
+_EXACT_DEVICE_ARCH = {
+    "x86": "x86_avx512",
+    "rocm_gfx1201": "gfx1201",
+    "rocm_gfx1151": "gfx1151",
+    "nvidia_sm120": "sm_120",
+    "apple_gpu": "apple7",
+}
+
+
+def _expected_device_arch(target: str, evidence_target: str) -> str | None:
+    """The device arch an execution certificate must attest for ``exact_device``.
+
+    The generic ``rocm`` target names no chip, so it inherits no proof: its
+    expected arch is the chip the executor stamped as ``evidence_target``
+    (``_rocm_launch_target``), which the physical attestation must then match.
+    Before this, ``rocm`` always meant gfx1151, so every public ROCm VJP that
+    ran and attested on gfx1201 recorded ``runtime_unattested``. A ``rocm``
+    certificate with no chip-naming evidence target keeps the old gfx1151
+    expectation.
+    """
+    if target == "rocm":
+        if evidence_target.startswith("rocm_"):
+            return _EXACT_DEVICE_ARCH.get(evidence_target)
+        return "gfx1151"
+    return _EXACT_DEVICE_ARCH.get(target)
+
 @dataclass(frozen=True)
 class NativeVJPPluginDeclaration:
     """Typed ownership declaration across the complete compiler spine."""
@@ -186,14 +213,8 @@ def validate_native_vjp_execution_certificate(
             raise ValueError(
                 "native VJP execution certificate has stale physical identity"
             )
-    expected_arch = {
-        "x86": "x86_avx512",
-        "rocm": "gfx1151",
-        "rocm_gfx1201": "gfx1201",
-        "rocm_gfx1151": "gfx1151",
-        "nvidia_sm120": "sm_120",
-        "apple_gpu": "apple7",
-    }.get(str(body.get("target", "")))
+    expected_arch = _expected_device_arch(
+        str(body.get("target", "")), str(body.get("evidence_target", "")))
     expected_scope = (
         "exact_device"
         if isinstance(attestation, Mapping)
@@ -234,14 +255,8 @@ def _record_execution_certificate(
         frontend_certificate.validate()
         execution["proof_mode"]="abstract_metadata_structural"
     attestation = execution.get("physical_attestation")
-    expected_arch = {
-        "x86": "x86_avx512",
-        "rocm": "gfx1151",
-        "rocm_gfx1201": "gfx1201",
-        "rocm_gfx1151": "gfx1151",
-        "nvidia_sm120": "sm_120",
-        "apple_gpu": "apple7",
-    }.get(target)
+    expected_arch = _expected_device_arch(
+        target, str(execution.get("evidence_target", "")))
     identities = {
         key: str(execution[key])
         for key in (

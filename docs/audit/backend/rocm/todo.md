@@ -1,9 +1,38 @@
 ---
-last_updated: 2026-11-04
+last_updated: 2026-11-28
 audit_role: plan
 plan_state: landing
 scope: ROCm backend implementation and exact-device proof
 ---
+## GFX1201-VJP-EVIDENCE-SCOPE-2026-11-28 — a generic `rocm` VJP certificate attests the stamped chip
+
+Owner: GFX1201-PARITY slice 2b follow-up; sync `GFX1201-VJP-EVIDENCE-SCOPE-2026-11-28`.
+
+- **Defect.** A public `@jit(target="rocm")` VJP records its certificate under the
+  generic target `rocm`, and both `_record_execution_certificate` and
+  `validate_native_vjp_execution_certificate` mapped `rocm` to gfx1151. So a run
+  that executed and attested on gfx1201 (`evidence_target=rocm_gfx1201`,
+  `device_arch=gfx1201`) recorded `runtime_unattested`. Slice 2b fixed the
+  `evidence_target` stamp and the consumer names and missed this table.
+  `test_gfx1201_public_attention_native_backward` failed 4 of 4 on Tajasarus at
+  `d30db6fae` and at `d30db6fae^1`.
+- **Fix.** `_expected_device_arch(target, evidence_target)` in
+  `native_vjp_plugins.py`: for `rocm` the expected arch is the chip the executor
+  stamped (`_rocm_launch_target`). The physical attestation must still match it,
+  so a stamp/device mismatch stays unattested in both directions. A `rocm`
+  certificate whose evidence target names no chip keeps the gfx1151
+  expectation. Host-free gate: `tests/unit/test_native_vjp_evidence_scope.py`,
+  including the forged-scope refusal.
+- **Evidence (2026-11-28).** Tajasarus (gfx1201, `TESSERA_ROCM_CHIP=gfx1201`,
+  `TESSERA_GFX1201_DEVICE_PROOF=1`): the 4 public attention-backward cases pass, and
+  the 8 VJP plugin-binding files ran 192 passed, 9 skipped, 0 failed.
+  Princess-Luna (gfx1151): the same files ran 102 passed, 99 skipped, 0 failed.
+- **Sibling outcome.** NVIDIA sm_120, x86, Apple: not applicable. Their targets
+  name one arch each, so `_EXACT_DEVICE_ARCH` keeps the old mapping. Not re-run on
+  Super-Bear (unreachable over ssh at the time).
+  `native_jvp._TARGET_ARCHITECTURES` is untouched on purpose: JVP admits
+  gfx1201 per family (`_ADDITIONAL_ARCHITECTURE_FAMILIES`).
+
 ## E2E-REAL-6-rocm-moe-gfx1201-2026-11-04 — gfx1201 joins the MoE dispatch compiled route
 
 Owner: E2E-REAL-6 (ROCM-E2E-2 token-gather route); sync `E2E-REAL-6-rocm-moe-gfx1201-2026-11-04`.

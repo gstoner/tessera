@@ -1,9 +1,40 @@
 ---
-last_updated: 2026-11-28
+last_updated: 2026-12-09
 audit_role: plan
 plan_state: landing
 scope: ROCm backend implementation and exact-device proof
 ---
+## ROCM-EXECUTION-KIND-CLAIM-2026-12-09 — a call that ran in Python no longer reports `native_gpu`
+
+Owner: claim integrity (Hard rule, CLAUDE.md); sync `ROCM-EXECUTION-KIND-CLAIM-2026-12-09`.
+
+- **Defect.** `JitFn.execution_kind` returned `native_gpu` whenever
+  `_uses_rocm_compiled_default()` (or the sparse-attention, grouped-GEMM or NVIDIA
+  `mma.sync` sibling) held. Those predicates only ask whether this host could run
+  the lane through `runtime.launch(runtime_artifact())`. `__call__` never launches
+  them: when every native route declines, the call runs the original Python
+  function. On gfx1201 and gfx1151 a public int8 `matmul` (and an f16 product with
+  f16 output) was computed by host NumPy and reported `native_gpu`.
+  `test_public_integer_matmul_keeps_its_existing_wrap_contract` failed on both
+  boxes at `01cb64bfa`; the over-claim is already present at `a24f71e2d`, where
+  that test was added, and surfaced once the ROCm GEMM probe succeeded on both hosts.
+- **Fix.** `_call_concrete` records `_last_call_ended_in_python` at every exit
+  into the original function, and `execution_kind` skips the four host-capability
+  predicates for such a call, falling back to the compile bundle's own kind.
+  `runtime_artifact()` stamping is unchanged. Host-free gate:
+  `tests/unit/test_execution_kind_call_claim.py`, which forces the lane probe on
+  and fails against the unfixed `jit.py`.
+- **Evidence (2026-12-09), full `tests/unit -m "not slow"` at `7f8977b94`.**
+  Princess-Luna (gfx1151): 35,877 passed, 2 failed (the date-driven
+  `test_docs_freshness` pair). Tajasarus (gfx1201, `TESSERA_ROCM_CHIP=gfx1201`,
+  `TESSERA_GFX1201_DEVICE_PROOF=1`): 35,632 passed, 5 failed, all present at
+  `01cb64bfa` and none in the matmul path. Both boxes pass the int8 wrap test.
+- **Sibling outcome.** NVIDIA sm_120: the `mma.sync` predicate is gated the same
+  way. Super-Bear's sweep with the fix showed no new failure once the sweep's own
+  `TESSERA_OPT` export was dropped; no NVIDIA int test exists to show the claim
+  flip on device. Apple, x86: not applicable, no host-capability predicate in
+  `execution_kind`.
+
 ## GFX1201-VJP-EVIDENCE-SCOPE-2026-11-28 — a generic `rocm` VJP certificate attests the stamped chip
 
 Owner: GFX1201-PARITY slice 2b follow-up; sync `GFX1201-VJP-EVIDENCE-SCOPE-2026-11-28`.

@@ -20,7 +20,7 @@ Build order:
   5. launch.py   → @kernel, index_launch()
 """
 
-from .region import Region
+from .region import Region, TesseraPrivilegeError
 from .shard import ShardSpec, MeshSpec
 from .domain import Rect, Block, Cyclic, Replicated
 from .array import DistributedArray
@@ -48,6 +48,7 @@ array = types.SimpleNamespace(
 
 __all__ = [
     "Region",
+    "TesseraPrivilegeError",
     "ShardSpec",
     "MeshSpec",
     "Rect",

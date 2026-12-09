@@ -633,7 +633,7 @@ Per-phase deliverables and the open-work priority queue live in
 
 ## Key Design Contracts
 
-**Region privileges.** Modes: `"read"`, `"write"`, `"reduce_sum"`, `"reduce_max"`, `"reduce_min"`. Two write regions on overlapping data → `TesseraConstraintError` at decoration time. `reduce_*` may safely overlap with `read`.
+**Region privileges.** Modes: `"read"`, `"write"`, `"reduce_sum"`, `"reduce_max"`, `"reduce_min"`. Two annotated args on overlapping storage where either is `write`, or both are reductions with different ops → `TesseraPrivilegeError` (a `TesseraConstraintError`, code `REGION_PRIVILEGE_CONFLICT`): at decoration for aliasing defaults, at call time before any lowering for aliasing arguments (aliasing of two distinct parameters is only knowable from the bound values). `reduce_*` may safely overlap with `read`. Rule: `PYTHON_API_SPEC.md` §3.
 
 **Domain & distribution** (always separate, Decision #3):
 ```python

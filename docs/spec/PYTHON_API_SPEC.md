@@ -555,17 +555,44 @@ tessera.Region["reduce_min"]  # → RegionType(mode="reduce_min", op="min")
 | `.reduces` | `bool` | `True` for all `"reduce_*"` modes. |
 | `.op` | `str \| None` | Reduction op string (`"sum"`, `"max"`, `"min"`) or `None`. |
 
-**Privilege invariants enforced by `@jit`:**
-- Two `Region["write"]` parameters on the same tensor → `TesseraPrivilegeError` at decoration time.
-- `Region["read"]` and `Region["reduce_sum"]` on the same tensor → allowed (reduce does not conflict with read).
-- Any `Region["write"]` combined with any `Region["reduce_*"]` on the same tensor → `TesseraPrivilegeError`.
+**Privilege invariants enforced by `@jit`** (diagnostic `REGION_PRIVILEGE_CONFLICT`):
+
+Two `Region`-annotated parameters **conflict** when they are bound to
+overlapping storage and either
+
+- one of them is `Region["write"]` (`exclusive`: `write` + `write`, `write` +
+  `read`, `write` + `reduce_*`), or
+- both are reductions with **different** ops (`reduce_sum` + `reduce_max`; the
+  result would depend on the order the reductions apply).
+
+`read` + `read`, `read` + `reduce_*`, and two reductions with the **same** op
+never conflict. A parameter with no `Region` annotation declares no privilege
+and does not participate. Elements of a `Region`-annotated `*args` / `**kwargs`
+parameter are checked against each other and against the other parameters.
+
+**When it is checked.** Two parameters are two symbols, so whether they alias is
+a property of the values bound to them (Decision #2: `Region` is an annotation,
+not a wrapper). `@jit` checks at the earliest point each binding is known:
+
+- **Decoration time** — parameter defaults, which are already bound: two
+  conflicting parameters whose defaults overlap raise `TesseraPrivilegeError`
+  from the decorator.
+- **Call time** — each call's arguments (defaults applied), before shape
+  checks, tracing, lowering or any launch. Overlap means the same object, or
+  storage that shares memory: numpy views of one buffer (decided exactly by
+  `np.shares_memory`, so interleaved views such as `x[0::2]` / `x[1::2]` do
+  not overlap), `DistributedArray` local storage, `__array_interface__`
+  exporters, and `__cuda_array_interface__` exporters by address range.
+  Overlap that cannot be decided within a bounded amount of work counts as
+  overlap (fail closed). Immutable Python scalars are never storage; any other
+  object is compared by identity only.
 
 **Exceptions:**
 
 | Exception | Module | Raised when |
 |-----------|--------|-------------|
 | `ValueError` | `tessera.distributed.region` | Invalid mode string passed to `Region[...]`. |
-| `TesseraPrivilegeError` | `tessera.distributed.region` | Conflicting write regions at `@jit` decoration time. |
+| `TesseraPrivilegeError` | `tessera.distributed.region` | Conflicting `Region` privileges on overlapping storage: aliasing defaults at `@jit` decoration time, aliasing arguments at call time. Subclass of `TesseraConstraintError`; `.code == "REGION_PRIVILEGE_CONFLICT"`, `.params`, `.modes`, `.phase`. |
 
 **Example:**
 ```python
@@ -1776,7 +1803,7 @@ All Tessera exception types are importable from their respective modules. The ta
 | `TesseraJitError` | `tessera.compiler.jit` | Graph IR emission pipeline failure — malformed IR, unsupported op, or internal compiler error. |
 | `TesseraTargetError` | `tessera.compiler.gpu_target` | Invalid `GPUTargetProfile` parameters (e.g. non-power-of-2 `warps_per_cta`, invalid ISA). |
 | `TesseraAttnConfigError` | `tessera.compiler.attn_lower` | Invalid `FlashAttnLoweringConfig` parameters (e.g. non-power-of-2 tile size, missing seed for dropout). |
-| `TesseraPrivilegeError` | `tessera.distributed.region` | Conflicting `Region` privileges on the same tensor (two `write` regions, or `write` + `reduce`). Raised at `@jit` decoration time. |
+| `TesseraPrivilegeError` | `tessera.distributed.region` (also `tessera.TesseraPrivilegeError`) | Conflicting `Region` privileges on overlapping storage (`write` with anything, or two reductions with different ops; §3). Raised at `@jit` decoration time for aliasing parameter defaults and at call time, before any lowering, for aliasing arguments. Subclass of `TesseraConstraintError`; diagnostic `REGION_PRIVILEGE_CONFLICT`. |
 | `MockCollectiveError` | `tessera.testing.mock_collective` | A mock collective fails (shape mismatch) or a rank thread raises an exception or times out. |
 
 ---

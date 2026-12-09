@@ -124,9 +124,14 @@ tessera.Region["reduce_min"]  # commutative accumulation (min)
 | `"reduce_max"` | Commutative accumulation; safe to insert `all_reduce(max)` | `collective.all_reduce(op=max)` at DP boundary (Phase 4+) |
 | `"reduce_min"` | Commutative accumulation; safe to insert `all_reduce(min)` | `collective.all_reduce(op=min)` at DP boundary (Phase 4+) |
 
-**Conflict rule (normative):** Two `"write"` annotations on arguments that may alias the
-same underlying storage is a **conflict** and **shall** raise `TesseraConstraintError` at
-decoration time. Read and reduce annotations never conflict with each other.
+**Conflict rule (normative):** Two annotated arguments bound to overlapping storage
+**conflict** when either is `"write"` (exclusive), or both are reductions with different
+ops. Read and reduce annotations never conflict with each other, and two reductions with
+the same op never conflict. A conflict **shall** raise `TesseraPrivilegeError` (a subclass
+of `TesseraConstraintError`, diagnostic `REGION_PRIVILEGE_CONFLICT`) at decoration time
+when the aliasing is already fixed (overlapping parameter defaults), and otherwise at call
+time before any lowering or launch — aliasing between two distinct parameters is a property
+of the values bound to them. Full rule: `PYTHON_API_SPEC.md` §3.
 
 **Graph IR lowering:** `Region["read"]` on argument `x` becomes:
 

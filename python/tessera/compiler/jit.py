@@ -986,6 +986,10 @@ class JitFn:
         self._native_prepared_jvp_lock = threading.RLock()
         self._native_prepared_jvp_pid: int | None = None
         self._native_descriptor_last_receipt: Any = None
+        # True when the last call ended in the original Python function. The
+        # host-capability lane predicates then describe the artifact, not that
+        # call, so ``execution_kind`` must not use them to claim native work.
+        self._last_call_ended_in_python = False
         self._nvidia_rhs_call_signature = (
             inspect.signature(fn) if normalize_target_kind(target) == "nvidia_sm120" else None
         )
@@ -1675,6 +1679,7 @@ class JitFn:
         self._rocm_nvfp4_last_receipts = ()
         self._rocm_quantized_product_last_program = None
         self._rocm_quantized_product_last_receipts = ()
+        self._last_call_ended_in_python = False
         self._enforce_call_time_constraints(args, kwargs)
         self._enforce_call_time_stochastic_certificate(args, kwargs)
         if self._bounded_lhs is not None:
@@ -1788,6 +1793,7 @@ class JitFn:
                 and not self.native_required
                 and str(normalize_target_kind(self.target)) not in self._TRACED_PLAN_TARGETS)
             if native_eager:
+                self._last_call_ended_in_python = True
                 return self._fn(*args, **kwargs)
             dropped_calls = (
                 () if self._executed_traced_plan is not None and self.ast_emission_pending
@@ -1846,6 +1852,7 @@ class JitFn:
             ):
                 self.executed_plan_frontend = plan_frontend
                 return self._apple_gpu_fast_call(args, kwargs)
+            self._last_call_ended_in_python = True
             return self._fn(*args, **kwargs)
         finally:
             from . import compile_report as _cr
@@ -1927,6 +1934,7 @@ class JitFn:
                     f"so no compiled lane can run the whole function"
                 ),
             )
+        self._last_call_ended_in_python = True
         return self._fn(*args, **kwargs)
 
     def _run_traced_with_diagnostic(
@@ -5643,13 +5651,15 @@ class JitFn:
             return "native_gpu"
         if getattr(self, "_native_storage_pair", None) is not None or getattr(self, "_apple_native_arena", None) is not None or getattr(self, "_native_storage_call", None) is not None or getattr(self, "_native_storage_jvp", None) is not None:
             return "native_gpu"
-        if self._uses_rocm_compiled_default():
-            return "native_gpu"
-        if self._uses_rocm_sparse_attn_default():
-            return "native_gpu"
-        if self._uses_rocm_grouped_gemm_default():
-            return "native_gpu"
-        if self._uses_nvidia_mma_default():
+        # These four predicates ask whether THIS HOST could run the lane through
+        # ``runtime.launch(runtime_artifact())``. ``__call__`` never launches
+        # them; when every native route declined, the call ran the original
+        # Python function, and claiming ``native_gpu`` for it is false.
+        if not getattr(self, "_last_call_ended_in_python", False) and (
+                self._uses_rocm_compiled_default()
+                or self._uses_rocm_sparse_attn_default()
+                or self._uses_rocm_grouped_gemm_default()
+                or self._uses_nvidia_mma_default()):
             return "native_gpu"
         if self.compile_bundle is not None:
             return self.compile_bundle.execution_kind

@@ -2,8 +2,8 @@
 status: Normative
 classification: Backend contract
 audience: backend authors (Apple proven; NVIDIA / ROCm inherit)
-last_updated: 2026-06-04
-note: Stage 18 — Apple proved the shape; NVIDIA and ROCm inherit the same value-call contract with backend-specific executor adapters.
+last_updated: 2026-12-09
+note: Apple proved the shape and is the only backend that implements it. The Stage 18 NVIDIA/ROCm value-call rows are a proposal, not a declared dialect contract (reviewed against code 2026-12-09).
 ---
 
 # Value Target IR Contract
@@ -24,8 +24,9 @@ Tessera Target IR has two complementary shapes per backend:
    value op names the runtime C ABI `symbol`, and the runtime dispatches to it.
 
 This contract is **proven first on Apple** (CPU via Accelerate/LAPACK and GPU
-via narrow value-call executors). Stage 18 promotes that shape to a
-backend-neutral compiler contract. NVIDIA and ROCm inherit the same handoff:
+via narrow value-call executors). Stage 18 proposed that shape as a
+backend-neutral compiler contract. NVIDIA and ROCm would inherit the same
+handoff; as of 2026-12-09 neither declares it (see the Stage 18 section):
 
 ```text
 Graph IR op
@@ -42,73 +43,79 @@ change by backend. The compiler contract does not.
 
 Each backend defines value ops with:
 
-- **operands**: `Variadic<AnyType>` — the original SSA tensor inputs.
-- **results**: `Variadic<AnyType>` — the original SSA result types
-  (multi-result ops, e.g. `svd → U,S,V`, are first-class: the value op produces
-  all results directly).
+- **operands**: the original SSA tensor inputs. On Apple (`cpu.call`,
+  `gpu.kernel_call`, `gpu.package_call`) this is `Variadic<AppleTarget_Buffer>`
+  — a ranked tensor or memref (`TesseraAppleOps.td`; locked by
+  `tests/tessera-ir/phase8/apple_target_call_operand_domain.mlir`).
+- **results**: the original SSA result types; the verifier requires **at least
+  one** (multi-result ops, e.g. `svd → U,S,V`, are first-class: the value op
+  produces all results directly).
 - **attributes**:
-  - `op_kind` (required) — the logical op (`"cholesky"`, `"matmul"`, …).
-  - `symbol` (required) — the C ABI entry the runtime dispatches to.
-  - `status` (required) — `"executable"` iff a runtime dispatcher exists for
-    this op on this backend; otherwise the value-only `-full` pipeline must
-    **fail with a named diagnostic** rather than silently emit an artifact.
-  - `abi`, `dtype`, `framework`, optional `argument_layout` — dispatch detail.
+  - `op_kind` (required by ODS) — the logical op (`"cholesky"`, `"matmul"`, …);
+    non-empty, no whitespace.
+  - `symbol` (required by ODS) — the C ABI entry the runtime dispatches to;
+    non-empty, no whitespace.
+  - `status` — optional in ODS, but when present the verifier accepts only
+    `"executable"` or `"artifact"`. An op with no value lowering makes the
+    value-only `-full` pipeline **fail with a named diagnostic** rather than
+    silently emit an artifact.
+  - `abi`, `dtype`, `framework` — optional in ODS; optional
+    `argument_layout` — dispatch detail.
+  - The Python record check (`value_target_contract.REQUIRED_VALUE_CALL_ATTRS`)
+    requires all six of `op_kind`, `symbol`, `status`, `abi`, `dtype` and
+    `framework` on an extracted value call; the MLIR verifier requires only the
+    first two.
+  - `status = "executable"` in IR is the **compiler's** claim. It is not proof
+    that a runtime executor accepts the call: Apple GPU linalg `kernel_call`s
+    are emitted `executable` and the GPU value-lane executor rejects their
+    `op_kind`. That gap is deliberate and ratcheted by
+    `tests/unit/test_apple_value_op_kind_registry.py`.
 - **assembly**: `operands attr-dict `:` functional-type(operands, results)`.
 
-### Backend value-call mnemonics (Stage 18)
+### Backend value-call mnemonics (Stage 18 — proposed; Apple only is implemented)
 
-| Backend | Value kernel call | Package / archive call | Compiler path |
-|---------|-------------------|-------------------------|---------------|
-| Apple GPU | `tessera_apple.gpu.kernel_call` | `tessera_apple.gpu.package_call` | `apple_value_target_ir` |
-| NVIDIA | `tessera_nvidia.kernel_call` | future package/archive op | `nvidia_value_target_ir` |
-| ROCm | `tessera_rocm.kernel_call` | future package/archive op | `rocm_value_target_ir` |
+| Backend | Value kernel call | Package / archive call | Compiler path | State (2026-12-09) |
+|---------|-------------------|-------------------------|---------------|--------------------|
+| Apple GPU | `tessera_apple.gpu.kernel_call` | `tessera_apple.gpu.package_call` | `apple_value_target_ir` | implemented |
+| NVIDIA | `tessera_nvidia.kernel_call` | future package/archive op | `nvidia_value_target_ir` | **not this contract** — see below |
+| ROCm | `tessera_rocm.kernel_call` | future package/archive op | `rocm_value_target_ir` | **not declared** in any ODS |
 
-Every row uses the same value operands/results and the same required attrs:
-`op_kind`, `symbol`, `status`, `abi`, `dtype`, and `framework`. Backend-specific
-metadata may be added (`sm`, `gfx`, `num_warps`, descriptor handles, launch
-grid, etc.), but those additions must not replace the shared tuple.
+The proposal was that every row use the same value operands/results and the
+same tuple `op_kind`, `symbol`, `status`, `abi`, `dtype`, and `framework`, with
+backend-specific additions (`sm`, `gfx`, `num_warps`, descriptor handles,
+launch grid, etc.) never replacing it. What the code has instead:
 
-Examples:
+- **NVIDIA.** `tessera_nvidia.kernel_call` exists, but it is the **Tier-3
+  delegate contract** of Decisions #28/#31 (`TesseraNVIDIADialect.td`), not this
+  value call: it requires `callee`, `arch`, `binding`, `provenance`,
+  `accuracy`, `determinism` and `covers`, and carries none of the six value-call
+  attributes. A value-call-shaped `tessera_nvidia.kernel_call` does not verify.
+- **ROCm.** No `tessera_rocm.kernel_call` op is declared; the name appears only
+  in `python/tessera/compiler/value_target_contract.py`, its tests and docs.
+- No compiler or runtime path produces `nvidia_value_target_ir` or
+  `rocm_value_target_ir`; both names live only in `value_target_contract.py`.
+- No dialect accepts `status = "planned"` (Apple's verifier allows only
+  `executable`/`artifact`).
+
+Apple example, as `TileToApple` emits it:
 
 ```mlir
 %0 = tessera_apple.gpu.kernel_call %a, %b {
   op_kind = "batched_gemm",
   symbol = "tessera_apple_gpu_bmm_f32",
   status = "executable",
-  abi = "mpsgraph_bmm_f32",
-  dtype = "f32",
-  framework = "MPSGraph"
-} : (...) -> (...)
-
-%0 = tessera_nvidia.kernel_call %a, %b {
-  op_kind = "batched_gemm",
-  symbol = "tessera_nvidia_sm90_bmm_f32",
-  status = "planned",
-  abi = "cuda_wgmma_bmm_f32",
-  dtype = "f32",
-  framework = "CUDA"
-} : (...) -> (...)
-
-%0 = tessera_rocm.kernel_call %a, %b {
-  op_kind = "batched_gemm",
-  symbol = "tessera_rocm_gfx942_bmm_f32",
-  status = "planned",
-  abi = "hip_mfma_bmm_f32",
-  dtype = "f32",
-  framework = "HIP"
+  abi = "mps",
+  framework = "Metal"
 } : (...) -> (...)
 ```
-
-The NVIDIA/ROCm examples are contract shapes, not execution claims. They remain
-`status = "planned"` until an executor adapter and numerical proof exist.
 
 ### Apple reference ops (`tessera_apple` dialect)
 
 | Value op | Lane | Example symbol |
 |----------|------|----------------|
 | `tessera_apple.cpu.call` | Accelerate / LAPACK / BNNS | `tessera_apple_cpu_cholesky_f32` |
-| `tessera_apple.gpu.kernel_call` | custom MSL kernel | `tessera_apple_gpu_cholesky_f32` |
-| `tessera_apple.gpu.package_call` | authored `.mtlpackage` (PK8) | `tessera_apple_gpu_svd_f32` |
+| `tessera_apple.gpu.kernel_call` | custom MSL kernel / MPS / Metal 4 `matmul2d` | `tessera_apple_gpu_cholesky_f32` |
+| `tessera_apple.gpu.package_call` | authored `.mtlpackage` (PK8) | — no C++ producer; round-trip fixture only (`apple_value_ops_roundtrip.mlir`) |
 
 The attribute-only artifact ops (`cpu.vector_op`, `gpu.metal_kernel`,
 `gpu.dispatch`, …) remain unchanged for dashboards / compatibility.
@@ -151,12 +158,16 @@ DeepSeek MLA decode chain (`latent_kv_compress -> expand_k/v -> flash_attn`)
 fuses into `tessera.mla_decode_fused`, and the Lightning / Delta / hybrid pass
 slots run in a stable position for a future backend rewrite.
 
-**Honesty:** compiler-visible is **not** executable. MLA decode, Lightning,
-Delta/Kimi, and hybrid ops have no Apple value lowering yet, so they pass
-through the value lane as Graph IR ops — there is no
-`tessera_apple.gpu.kernel_call`, no MSL/MPS symbol, and no `ub.poison` husk.
-The runtime envelope (`driver._APPLE_GPU_RUNTIME_OPS`) does **not** contain
-them, so they are never claimed executable.
+**Honesty:** compiler-visible is **not** value-executable. MLA decode,
+Lightning, Delta/Kimi, and hybrid ops have no Apple **value** lowering, so they
+pass through the value lane as Graph IR ops — there is no
+`tessera_apple.gpu.kernel_call`, no value symbol, and no `ub.poison` husk.
+(Corrected 2026-12-09: they are now in the Apple GPU **runtime** envelope,
+`driver._APPLE_GPU_RUNTIME_OPS` — `tessera.mla_decode{,_fused}`,
+`tessera.lightning_attention`, `tessera.hybrid_attention`,
+`tessera.kimi_delta_attention`, `tessera.gated_deltanet`,
+`tessera.modified_delta_attention` — and execute through the hand-written
+runtime kernels of the artifact/runtime lane, not through a value call.)
 
 Sprint 11 promotes exactly one new reasoning envelope:
 `tessera.native_sparse_attn_fused` lowers to
@@ -192,7 +203,9 @@ pipelines pass `valueMode=true`); a backend may instead use distinct passes.
 ## Front door + runtime
 
 - `canonical_compile` / JIT tag the lowered module:
-  `driver.classify_apple_target_ir(ir) → "value_target_ir" | "target_ir_artifact"`.
+  `driver.classify_apple_target_ir(ir) → "value_target_ir" | "target_ir_artifact" | "none"`.
+  `apple_target_ir_kind` may also be `"native_descriptor"`, set by the
+  E2E-REAL-6 native-descriptor route (`canonical_compile.py`).
   `CompileResult.to_runtime_artifact()` records `apple_target_ir_kind`, the
   extracted `apple_value_calls`, and — for the value lane — sets
   `compiler_path = "apple_value_target_ir"` (preserving the prior path as
@@ -202,22 +215,35 @@ pipelines pass `valueMode=true`); a backend may instead use distinct passes.
   matching top-level `}` while skipping braces inside quoted strings — so an
   `argument_layout` whose value is a JSON object survives intact).
 
-### What "runtime dispatches" means today (Sprints 2–11)
+### What "runtime dispatches" means today (Sprints 2–11, refreshed 2026-12-09)
 
 This is a **narrow, honest** executable path, not a blanket claim. The boundary
 is **CPU linalg + CPU rank-2 matmul (f32/f16/bf16) + CPU fp32 rank-3 batched
-matmul + Apple GPU rank-3 batched matmul (f32/f16/bf16) + Apple GPU native
-sparse attention (strict fp32 rank-4 envelope, real Metal executor only) +
-Apple GPU PPO policy loss + narrow Apple GPU EBM value kernels + cl30 Clifford
-geometric product = executable; all other GPU value calls and non-linalg value
-calls = classified + gated**.
+matmul + CPU static rank-2 f32 last-axis softmax + Apple GPU rank-3 batched
+matmul (f32/f16/bf16) + Apple GPU simdgroup tile GEMM (f16/bf16) + Apple GPU
+Metal 4 `matmul2d` (plain and epilogue) + Apple GPU GQA flash attention (f32) +
+Apple GPU native sparse attention (strict fp32 rank-4 envelope, real Metal
+executor only) + Apple GPU PPO policy loss + narrow Apple GPU EBM value kernels
++ cl30 Clifford geometric product = executable; all other value calls =
+classified + gated**. A second GPU route, the E2E-REAL-6 native descriptor
+(below), also executes a set of value calls.
 
-Two executor allowlists, one per backend lane:
+Two executor allowlists, one per backend lane. The symbol sets are
+`runtime._APPLE_VALUE_CPU_SYMBOLS` / `_APPLE_VALUE_GPU_SYMBOLS`; read them, not
+a count copied here.
 - **CPU** (`test_value_envelope_executable_allowlist_exact`): the six CPU linalg
   symbols, `tessera_apple_cpu_gemm_f32` (rank-2 matmul), `…_gemm_f32_batched`
-  (rank-3 batched), and `…_gemm_f16` / `…_gemm_bf16` (rank-2 matmul).
+  (rank-3 batched), `…_gemm_f16` / `…_gemm_bf16` (rank-2 matmul), and
+  `tessera_apple_cpu_softmax_f32` (abi `row_softmax_f32`, static rank-2 f32
+  last-axis softmax).
 - **GPU** (`test_gpu_value_executor_allowlist_exact`):
-  `tessera_apple_gpu_bmm_{f32,f16,bf16}` (rank-3 batched matmul, Sprint 8)
+  `tessera_apple_gpu_bmm_{f32,f16,bf16}` (rank-3 batched matmul, Sprint 8),
+  `tessera_apple_gpu_tile_simdgroup_gemm_{f16,bf16}` (op_kind
+  `tile_simdgroup_gemm`; producers `CanonicalGemmToAppleGPU.cpp`,
+  `TileToApple.cpp`), `tessera_apple_gpu_mtl4_matmul2d_view{,_epilogue}`
+  (op_kinds `mtl4_matmul2d{,_epilogue}`; producer
+  `LowerAppleMatmul2dToCall.cpp`), `tessera_apple_gpu_flash_attn_gqa_f32`
+  (op_kind `flash_attn_gqa`),
   plus `tessera_apple_gpu_native_sparse_attn_f32` (native sparse attention,
   Sprint 11; active only when the real Metal executor is available) and
   `tessera_apple_gpu_ppo_policy_loss_{f32,ex_f32}` (PPO policy loss, Stages
@@ -227,6 +253,13 @@ Two executor allowlists, one per backend lane:
   active only when the status-returning Metal wrapper binds and the tiny
   numerical probe passes). Legacy void GA/EBM symbols that can fall back to a
   host reference are **not** value-executable symbols.
+- **E2E-REAL-6 native descriptor route.** A descriptor whose
+  `provenance.route == "apple_value_executor"` runs GPU `cholesky`, `tri_solve`
+  and `cholesky_solve` value calls on Metal and hands other kinds to the GPU
+  value executor. `TileToApple` also emits executable `gpu.kernel_call`s for the
+  descriptor family `transpose`, `softmax`, `gelu`, `popcount`,
+  `count_nonzero` and `top_k`, and fails closed when a call disagrees with its
+  Schedule contract.
 
 ### Composite GA/EBM programs (Stage 17)
 
@@ -322,8 +355,10 @@ numerically proven.
   with a named diagnostic rather than leaking through as an unlowered op.
 - **The front door is environment-free (Sprint 4).** `apple_target_ir_mode =
   "value"` runs the `-full` pipeline via `driver._resolve_tessera_opt()`, whose
-  precedence is `TESSERA_OPT` → `PATH` → the in-repo
-  `build/tools/tessera-opt/tessera-opt` (located by a repo-root parent walk that
+  precedence is `TESSERA_OPT` → `PATH` → the in-repo build (on Darwin
+  `build-apple/` then `build/`, elsewhere `build/`; the first candidate that
+  can actually run wins), at `<build>/tools/tessera-opt/tessera-opt` (located by
+  a repo-root parent walk that
   finds `python/tessera` + `src/compiler`). A source checkout needs no env
   setup. When the `-full` lowering can't run or fails, the front door keeps the
   artifact IR and records `apple_value_target_ir_error` — the failure is
@@ -337,9 +372,13 @@ numerically proven.
   symbol `tessera_apple_gpu_bmm_{f32,f16,bf16}` (MPSGraph bmm; `bf16` keeps an
   honest bf16 ABI — uint16 boundary, internal f32 upcast — *not* an f32 alias).
   The dedicated `apple_gpu_value_target_ir` executor accepts **exactly one**
-  `gpu.kernel_call` with `op_kind=="batched_gemm"`, `status=="executable"`, a
-  symbol on the GPU allowlist, and exactly two rank-3 operands with matching
-  batch + K (no broadcasting); everything else (`cpu.call`, `package_call`,
+  `gpu.kernel_call` with `status=="executable"`, an `op_kind` in its executor
+  set (`batched_gemm`, `tile_simdgroup_gemm`, `native_sparse_attn_fused`,
+  `flash_attn_gqa`, `ppo_policy_loss`, the four `ebm_*` kinds,
+  `clifford_geometric_product`, `mtl4_matmul2d`, `mtl4_matmul2d_epilogue` —
+  `runtime._execute_apple_value_target_ir_gpu_artifact`), and a symbol on the
+  GPU allowlist; for `batched_gemm`, exactly two rank-3 operands with matching
+  batch + K (no broadcasting). Everything else (`cpu.call`, `package_call`,
   multi-op, off-allowlist, extra operands, non-executable status) is
   `invalid_artifact`. Broadcast/rank-4 batched are verifier-rejected;
   dynamic/non-shared-dtype reach the lowering as a raw op and fail with a named
@@ -378,13 +417,15 @@ numerically proven.
   use `executor="apple_gpu_value_target_ir"` for GRPO/CISPO until a real value
   executor and numerical proof exist.
 - **Everything else is classified + gated, never silently dispatched:**
-  - Other GPU `gpu.kernel_call`s (`cholesky`/`tri_solve` linalg, rank-2 matmul)
-    and `gpu.package_call` are **non-executable** on the value lane — classified
-    + recorded, `launch` returns a structured non-success. GPU value execution
-    beyond batched matmul and native sparse attention waits on a broader GPU
-    value-call adapter.
-  - **Other non-linalg value calls are not value-executable.** `softmax`,
-    `gelu`, `conv2d`, transposed rank-2 matmul, **CPU** batched f16/bf16, and
+  - GPU `gpu.kernel_call`s whose `op_kind` is outside the GPU executor set
+    (e.g. `cholesky`/`tri_solve` linalg reaching the value-lane executor) and
+    `gpu.package_call` are **non-executable** on the value lane — classified +
+    recorded, `launch` returns a structured non-success. GPU `cholesky`,
+    `tri_solve` and `cholesky_solve` execute only through the E2E-REAL-6 native
+    descriptor route above.
+  - **Other non-linalg value calls are not value-executable.** `gelu` (outside
+    the descriptor family), `conv2d`, softmax outside the CPU static rank-2 f32
+    last-axis envelope, transposed rank-2 matmul, **CPU** batched f16/bf16, and
     dynamic/rank-4 matmul keep their default artifact/runtime path;
     requesting value mode for them never yields an executable `cpu.call` — the
     `-full` pipeline either declines (no value op) or fails with a recorded
@@ -398,13 +439,19 @@ numerically proven.
     attrs and the runtime honors them — it is *not* silently computed as the
     non-transposed product.
   - Multi-op programs, multi-symbol CPU value calls beyond the allowlist, GPU
-    `kernel_call`, and `package_call` raise `invalid_artifact` (named
-    follow-ons), so the runtime reports a clear reason instead of falling back.
+    `kernel_call`s outside the GPU allowlist, and `package_call` raise
+    `invalid_artifact` (named follow-ons), so the runtime reports a clear reason
+    instead of falling back.
 
-## NVIDIA / ROCm inheritance (Stage 18)
+## NVIDIA / ROCm inheritance (Stage 18 — proposed, not implemented)
 
-NVIDIA and ROCm do **not** inherit Apple runtime behavior; they inherit the
-compiler handoff shape. The acceptance ladder is shared:
+**State (reviewed 2026-12-09):** neither backend implements this ladder. NVIDIA
+took the Tier-3 delegate `tessera_nvidia.kernel_call` contract instead (see
+the mnemonics table above), and ROCm declares no value call. The ladder below
+is the proposal, kept so a future value-call adoption follows it.
+
+NVIDIA and ROCm do **not** inherit Apple runtime behavior; they would inherit
+the compiler handoff shape. The acceptance ladder is shared:
 
 1. Register the Graph IR op and verifier.
 2. Preserve the executable envelope as a registered Tile op.
@@ -415,10 +462,10 @@ compiler handoff shape. The acceptance ladder is shared:
 5. Flip `status` to `"executable"` only after numerical proof on the real
    backend.
 
-Until steps 4 and 5 are complete, NVIDIA/ROCm value calls are compiler-visible
-artifacts with `status = "planned"` or a named pass diagnostic. They must not
-share Apple executor rows, Apple runtime probes, or Apple `execution_kind`
-labels.
+Until steps 4 and 5 are complete, a NVIDIA/ROCm value call would be a
+compiler-visible artifact or a named pass diagnostic (no dialect accepts
+`status = "planned"`; a new one would have to declare it). They must not share
+Apple executor rows, Apple runtime probes, or Apple `execution_kind` labels.
 
 ### Next optimization rungs (foundation noted, not yet built)
 
@@ -441,7 +488,8 @@ the one before it:
 1. **Value Target IR first** — define the value ops (operands/results +
    `{op_kind, symbol, status, abi, dtype, framework, ...}`) and a value-mode `-full` lowering that
    `replaceOp`s the Tile op and fails loudly on unsupported ops. Pure IR; no
-   hardware needed. (Apple: done; NVIDIA/ROCm: Stage 18 contract shape pinned.)
+   hardware needed. (Apple: done; NVIDIA/ROCm: proposed only — not declared in
+   ODS as of 2026-12-09.)
 2. **Executor adapter second** — add a matrix row + an executor that reads the
    value-call tuple and invokes the backend C ABI symbol, with an explicit
    allowlist and `invalid_artifact` for everything outside it. (Apple CPU/GPU:

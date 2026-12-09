@@ -3,8 +3,33 @@ audit_role: plan
 plan_state: landing
 owner: NVIDIA backend
 target: nvidia_sm120
-last_updated: 2026-11-04
+last_updated: 2026-12-09
 ---
+## ROCM-EXECUTION-KIND-CLAIM-2026-12-09 — the `mma.sync` host-capability claim no longer covers a Python-executed call
+
+Owner: claim integrity (Hard rule, CLAUDE.md); sync `ROCM-EXECUTION-KIND-CLAIM-2026-12-09`
+(owning entry: `docs/audit/backend/rocm/todo.md`).
+
+- **Change.** `JitFn.execution_kind` used `_uses_nvidia_mma_default()`, a check of
+  whether this host could run the shipped `mma.sync` lane through
+  `runtime.launch(runtime_artifact())`, to report `native_gpu`. `__call__` never
+  launches that lane. An `nvidia_sm120` matmul that every native route declined
+  ran the original Python function and still reported `native_gpu`. The predicate
+  is now skipped for a call that ended in Python, the same gate the three ROCm
+  predicates got. `runtime_artifact()` stamping is unchanged.
+- **Validation (2026-12-09, The-Super-Bear, RTX 5070).** Full
+  `tests/unit -m "not slow"` at `7f8977b94` showed no new failure:
+  - With `TESSERA_OPT` exported at `build-nvidia-cuda`'s `tessera-opt` (built
+    without the x86 backend), 676 x86 and lowp tests failed. Rerunning those 9 files
+    with the fix and no `TESSERA_OPT` export left only the 3 failures already
+    present at `01cb64bfa` (the `test_docs_freshness` pair and Apple
+    `front_door`).
+  - The sm_120 attention-argument-order and bias-gradient files passed.
+- **Follow-up required (owed).** No exact-device proof yet shows the claim flip on
+  sm_120: a declined `nvidia_sm120` matmul must report something other than
+  `native_gpu` on the RTX 5070. The host-free test
+  `tests/unit/test_execution_kind_call_claim.py` covers ROCm targets only.
+
 ## E2E-REAL-6-sm120-mx-matmul-2026-11-04 — MX matmul lowers natively and its packager consumes the replayed artifact
 
 Owner: E2E-REAL-6. Sync: E2E-REAL-6-sm120-mx-matmul-2026-11-04.

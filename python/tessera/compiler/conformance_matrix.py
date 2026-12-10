@@ -327,6 +327,13 @@ class IRProof:
 
 @cache
 def _ir_proof(op: str, target: str) -> IRProof:
+    # The dashboard is committed and keyed on target names: evaluate a generic
+    # name (``rocm``) the same way on every host, not as the host's pinned chip.
+    with _ce.host_independent_targets():
+        return _ir_proof_uncached(op, target)
+
+
+def _ir_proof_uncached(op: str, target: str) -> IRProof:
     """Compile the curated program and run the typed verifier at every rung.
 
     A registry row is not evidence. The rung completes only when the compiler

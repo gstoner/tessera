@@ -19,8 +19,10 @@ complete cell), so the corroboration set cannot silently shrink.
 
 from __future__ import annotations
 
+import os
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any, Optional
 
 import tessera as ts
@@ -82,6 +84,33 @@ _BASE_FN: dict[str, Callable[..., Any]] = {
     "conv2d": _p_conv2d,
     "kv_cache_read": _p_kv_cache_read,
 }
+
+#: Host pins that change what a *generic* target name compiles for.
+#: ``legality._capability_target`` resolves ``rocm`` to ``rocm_$TESSERA_ROCM_CHIP``
+#: when the variable is set -- right for a real compile, since it is the chip the
+#: lane will run on -- and to ``rocm_gfx1151`` otherwise. The conformance
+#: dashboard is committed and keyed on target *names*, so its ``rocm`` column
+#: must not depend on the box that regenerated it: under Tajasarus's
+#: ``~/.config/tessera/env.sh`` (``TESSERA_ROCM_CHIP=gfx1201``) fp32
+#: ``flash_attn`` was refused, the cell went ``missing``, and both dashboard
+#: drift tests failed on that host only.
+HOST_TARGET_PINS = ("TESSERA_ROCM_CHIP", "TESSERA_ROCM_ARCH")
+
+
+@contextmanager
+def host_independent_targets() -> Iterator[None]:
+    """Compile a generic target name with its documented default chip.
+
+    Removes ``HOST_TARGET_PINS`` for the duration and restores them after, so
+    the caller's process keeps its pin. It mutates ``os.environ``, so do not
+    use it while another thread compiles.
+    """
+    saved = {k: os.environ.pop(k) for k in HOST_TARGET_PINS if k in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
 
 # (jitted-fn cache keyed by (op, target) so we compile each once.)
 # Bounded LRU so it can't grow without limit if used generatively (the seed op

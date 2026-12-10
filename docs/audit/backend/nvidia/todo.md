@@ -5,6 +5,28 @@ owner: NVIDIA backend
 target: nvidia_sm120
 last_updated: 2026-12-09
 ---
+## REGION-PRIVILEGE-1 — `Region` privilege conflicts refused before dispatch
+
+Owner: frontend / `@jit` contract (PYTHON_API_SPEC §3); sync `REGION-PRIVILEGE-1`
+(gstoner/tessera#1094).
+
+Shared contracts changed: new Python diagnostic `REGION_PRIVILEGE_CONFLICT` and
+exception `TesseraPrivilegeError` (`tessera.distributed.region`, a
+`TesseraConstraintError`). `JitFn` builds a privilege contract at decoration
+(aliasing defaults refused there) and checks each call's arguments in
+`_enforce_call_time_constraints`, before tracing, lowering or launch. Entry points:
+`__call__`, `submit_native_storage`, `native_jvp`, `native_backward`, `native_hvp`.
+Overlap is identity, `np.shares_memory`, or `__cuda_array_interface__` address
+ranges; undecidable overlap fails closed. No backend lowering, Target IR, runtime
+ABI or kernel changed. A function with no `write`/`reduce_*` annotation pair
+builds an inactive contract and does no per-call work.
+
+NVIDIA outcome: **follow-up required (no-regression evidence only).** Not
+evaluated on The-Super-Bear (sm_120). The call-time check reads
+`__cuda_array_interface__` address ranges for resident CUDA tensors; that path
+is unit-tested with synthetic exporters only. Owed: one sm_120 device sweep with
+`scripts/_nvidia_env.sh` sourced, attributed against the base commit.
+
 ## ROCM-EXECUTION-KIND-CLAIM-2026-12-09 — the `mma.sync` host-capability claim no longer covers a Python-executed call
 
 Owner: claim integrity (Hard rule, CLAUDE.md); sync `ROCM-EXECUTION-KIND-CLAIM-2026-12-09`

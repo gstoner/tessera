@@ -1,11 +1,33 @@
 ---
-last_updated: 2026-10-21
+last_updated: 2026-12-09
 audit_role: plan
 plan_state: open
 owner: x86 backend
 target: x86_avx512
 scope: x86 AVX-512 implementation/proof; AMX retired (superseded by ACE)
 ---
+## REGION-PRIVILEGE-1 — `Region` privilege conflicts refused before dispatch
+
+Owner: frontend / `@jit` contract (PYTHON_API_SPEC §3); sync `REGION-PRIVILEGE-1`
+(gstoner/tessera#1094).
+
+Shared contracts changed: new Python diagnostic `REGION_PRIVILEGE_CONFLICT` and
+exception `TesseraPrivilegeError` (`tessera.distributed.region`, a
+`TesseraConstraintError`). `JitFn` builds a privilege contract at decoration
+(aliasing defaults refused there) and checks each call's arguments in
+`_enforce_call_time_constraints`, before tracing, lowering or launch. Entry points:
+`__call__`, `submit_native_storage`, `native_jvp`, `native_backward`, `native_hvp`.
+Overlap is identity, `np.shares_memory`, or `__cuda_array_interface__` address
+ranges; undecidable overlap fails closed. No backend lowering, Target IR, runtime
+ABI or kernel changed. A function with no `write`/`reduce_*` annotation pair
+builds an inactive contract and does no per-call work.
+
+x86 outcome: **follow-up required (no-regression evidence only).** Not
+evaluated on a Zen 5 AVX-512 host. The CPU reference and `native_hvp` CPU lanes
+run the check; `test_native_hvp_execution.py` skipped on the Mac (no native JIT
+build). Owed: one `tests/unit` sweep on Princess-Luna or Tajasarus, attributed
+against the base commit.
+
 ## NATIVE-INDEPENDENT-SHAPE-20261021 — native execution proof
 
 Owner: W1.1 / FRONTEND-IR-MEDIUM-1 / E2E-REAL-6.

@@ -281,6 +281,22 @@ def _device_extent(value: Any) -> Optional[Tuple[int, int]]:
         return None
 
 
+def _too_hard_error(np: Any = None) -> "type[BaseException]":
+    """``TooHardError`` across the supported NumPy range (``numpy>=1.21``):
+    ``np.exceptions`` exists from 1.25; earlier releases expose it top-level.
+    ``np`` is injectable for tests."""
+    if np is None:
+        import numpy
+
+        np = numpy
+
+    exceptions = getattr(np, "exceptions", None)
+    error = getattr(exceptions, "TooHardError", None) or getattr(np, "TooHardError", None)
+    if isinstance(error, type) and issubclass(error, BaseException):
+        return error
+    return Exception
+
+
 def storage_overlap(a: Any, b: Any) -> Optional[str]:
     """Why ``a`` and ``b`` share storage, or None when they provably do not.
 
@@ -304,7 +320,7 @@ def storage_overlap(a: Any, b: Any) -> Optional[str]:
             if np.shares_memory(ha, hb, max_work=_SHARES_MEMORY_MAX_WORK):
                 return "views of one buffer whose elements overlap"
             return None
-        except np.exceptions.TooHardError:
+        except _too_hard_error():
             return "views of one buffer whose overlap could not be ruled out"
     ea, eb = _device_extent(a), _device_extent(b)
     if ea is not None and eb is not None:

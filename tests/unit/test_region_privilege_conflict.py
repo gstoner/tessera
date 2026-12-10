@@ -275,3 +275,39 @@ def test_non_region_mode_attributes_are_ignored() -> None:
         lambda A, B: A, {"A": {"not": "hashable"}, "B": "rw"}  # type: ignore[dict-item]
     )
     assert not contract.active
+
+
+def test_undecidable_overlap_fails_closed(monkeypatch) -> None:
+    import tessera.distributed.region as region
+
+    base = np.arange(64, dtype=np.float32)
+    error = region._too_hard_error()
+    assert issubclass(error, Exception)
+
+    def too_hard(*_a, **_k):
+        raise error("exceeded max_work")
+
+    monkeypatch.setattr(np, "shares_memory", too_hard)
+    assert "could not be ruled out" in storage_overlap(base[0::2], base[1::2])
+
+
+def test_too_hard_error_resolves_without_np_exceptions() -> None:
+    import tessera.distributed.region as region
+
+    import types
+
+    sentinel = type("TooHardError", (RuntimeError,), {})
+    numpy_1_21 = types.SimpleNamespace(TooHardError=sentinel)  # no ``exceptions``
+    assert region._too_hard_error(numpy_1_21) is sentinel
+    numpy_2 = types.SimpleNamespace(exceptions=types.SimpleNamespace(TooHardError=sentinel))
+    assert region._too_hard_error(numpy_2) is sentinel
+
+
+def test_native_hvp_enforces_privileges() -> None:
+    @ts.jit(target="cpu", autodiff="reverse")
+    def f(A: Region["write"], B: Region["read"]):
+        return ts.ops.mul(A, B)
+
+    x = np.ones(4, np.float32)
+    with pytest.raises(TesseraPrivilegeError):
+        f.native_hvp(x, x, tangents=(x,), out_cotangents=np.ones(4, np.float32))

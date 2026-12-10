@@ -4498,6 +4498,9 @@ class JitFn:
         if normalize_target_kind(self.target) != "cpu":
             raise TesseraJitError("native_hvp currently requires target='cpu'")
         self.last_hvp_execution: dict[str, Any] | None = None
+        # Same pre-trace gate as __call__ / native_jvp / native_backward:
+        # Region privilege conflicts and symbolic-dim constraints.
+        self._enforce_call_time_constraints(args, kwargs)
         ordered = self._ordered_inputs(args, kwargs)
         if ordered is None:
             raise TesseraJitError("native_hvp requires every forward argument")

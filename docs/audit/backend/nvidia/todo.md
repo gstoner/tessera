@@ -3,8 +3,39 @@ audit_role: plan
 plan_state: landing
 owner: NVIDIA backend
 target: nvidia_sm120
-last_updated: 2026-12-09
+last_updated: 2026-12-10
 ---
+## CONFORMANCE-HOST-PIN-2026-12-10 — the conformance dashboard's generic columns no longer follow the host's chip pin
+
+Owner: audit generator (`compiler/conformance_matrix.py`,
+`compiler/conformance_evaluator.py`); sync `CONFORMANCE-HOST-PIN-2026-12-10`
+(gstoner/tessera#1095).
+
+Shared contract changed: dashboard-generation test infrastructure only. The
+generator now compiles each `(op, target)` IR rung inside
+`conformance_evaluator.host_independent_targets()`, which unsets
+`TESSERA_ROCM_CHIP` / `TESSERA_ROCM_ARCH` for that compile and restores them.
+`legality._capability_target` is unchanged, so a real compile still resolves the
+generic `rocm` name to the host's pinned chip. No lowering, runtime, ABI, dtype,
+diagnostic or numerical-policy contract moved, and no committed dashboard cell
+changed: the committed dashboard already held the unpinned answer.
+
+Why: under Tajasarus's `~/.config/tessera/env.sh` (`TESSERA_ROCM_CHIP=gfx1201`)
+fp32 `flash_attn` is refused for `rocm_gfx1201`, so the generic `rocm` cell
+regenerated as `missing` and `test_dashboard_in_sync_with_generator` /
+`test_complete_cells_match_dashboard_csv` failed on that host only.
+
+Validation: `test_generic_rocm_column_ignores_the_host_chip_pin` (fails without
+the fix on the gfx1201 refusal). Mac: the three conformance test files pass with
+no chip and with `TESSERA_ROCM_CHIP=gfx1201`. Tajasarus at `7aa88168c` with
+`env.sh` sourced: 85 passed, 1 skipped (Apple-GPU, needs Darwin), generated docs
+in sync. This is a host-independent dashboard claim, **not** exact-device
+evidence for any target.
+
+NVIDIA outcome: **not applicable** — no NVIDIA host pin changes what a target
+name compiles for (`nvidia_sm120` names its arch), and the scoped variables are
+ROCm-only. Super-Bear sweeps were already unaffected.
+
 ## REGION-PRIVILEGE-1 — `Region` privilege conflicts refused before dispatch
 
 Owner: frontend / `@jit` contract (PYTHON_API_SPEC §3); sync `REGION-PRIVILEGE-1`

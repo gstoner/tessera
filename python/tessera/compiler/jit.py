@@ -831,6 +831,17 @@ class JitFn:
         )
         self._call_arg_names = tuple(argument.name for argument in ir_args)
         self._constraint_ir_args = ir_args
+        # Region privileges (PYTHON_API_SPEC §3, REGION_PRIVILEGE_CONFLICT):
+        # whether two parameters alias is a property of the values bound to
+        # them, so the contract is checked wherever bindings are known --
+        # parameter defaults now, each call's arguments in
+        # ``_enforce_call_time_constraints``. Effects come from the IR args the
+        # front end already read off the annotations (Decision #30).
+        from ..distributed.region import PrivilegeContract
+        self._privilege_contract = PrivilegeContract(
+            fn, {argument.name: getattr(argument, "effect", None) for argument in ir_args}
+        )
+        self._privilege_contract.check_defaults()
         self.inferred_effect = inferred_effect
         self.constraints = constraints
         self.deterministic = deterministic
@@ -2045,7 +2056,13 @@ class JitFn:
         Skipped when the function has no dim-annotated args, or when the solver
         was already satisfied at decoration time with concrete ``bindings=``.
         Cached per-shape to avoid re-checking on every call.
+
+        Region privilege conflicts between this call's arguments are checked
+        first, before any shape resolution, tracing or launch.
         """
+        contract = getattr(self, "_privilege_contract", None)
+        if contract is not None:
+            contract.check_call(args, kwargs)
         if not self._constraint_ir_args:
             return
         ir_args = self._constraint_ir_args
@@ -4481,6 +4498,9 @@ class JitFn:
         if normalize_target_kind(self.target) != "cpu":
             raise TesseraJitError("native_hvp currently requires target='cpu'")
         self.last_hvp_execution: dict[str, Any] | None = None
+        # Same pre-trace gate as __call__ / native_jvp / native_backward:
+        # Region privilege conflicts and symbolic-dim constraints.
+        self._enforce_call_time_constraints(args, kwargs)
         ordered = self._ordered_inputs(args, kwargs)
         if ordered is None:
             raise TesseraJitError("native_hvp requires every forward argument")

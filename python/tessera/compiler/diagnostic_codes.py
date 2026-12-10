@@ -862,6 +862,27 @@ REGISTERED_CODES: tuple[DiagnosticCode, ...] = (
         status="implemented",
     ),
     DiagnosticCode(
+        code="REGION_PRIVILEGE_CONFLICT",
+        pass_origin="tessera.distributed.region",
+        severity="error",
+        summary=(
+            "Two Region-annotated @jit arguments whose privileges conflict "
+            "(either is 'write', or two reductions with different ops) are "
+            "bound to overlapping storage. Raised as TesseraPrivilegeError at "
+            "decoration time for aliasing parameter defaults and at call time, "
+            "before any lowering or launch, for aliasing call arguments."
+        ),
+        fix_hint=(
+            "Pass non-overlapping buffers, or declare a single argument and "
+            "use it for both roles. 'read' + 'read', 'read' + 'reduce_*' and "
+            "two reductions with the same op may overlap."
+        ),
+        spec="docs/spec/PYTHON_API_SPEC.md#3-region-privileges",
+        sprint="REGION-PRIVILEGE-1",
+        language="python",
+        status="implemented",
+    ),
+    DiagnosticCode(
         code="JIT_UNLOWERED_OP_NATIVE_TARGET",
         pass_origin="tessera.compiler.JitDiagnosticCode",
         severity="error",

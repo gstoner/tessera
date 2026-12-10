@@ -75,7 +75,7 @@ from .shape import (
 # ─────────────────────────────────────────────────────────────────────────────
 from . import distributed
 
-from .distributed.region import Region
+from .distributed.region import Region, TesseraPrivilegeError
 from .distributed.domain import Rect, Block, Cyclic, Replicated
 from .distributed.array import DistributedArray
 from .distributed.launch import index_launch, kernel
@@ -6660,6 +6660,7 @@ __all__ = [
     "Effect", "EffectLattice",
     # Error types
     "TesseraJitError", "TesseraConstraintError", "TesseraEffectError",
+    "TesseraPrivilegeError",
     # Ops namespace + runtime
     "ops", "NativeBufferValue", "RuntimeArtifact", "RuntimeProfile", "available_backends",
     "backend_capabilities", "compile_artifact", "get_last_profile", "launch",

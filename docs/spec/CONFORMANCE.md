@@ -7,10 +7,18 @@ last_updated: 2026-12-09
 
 # Tessera Conformance Specification (Normative)
 
-**Version:** 0.4.0  
+**Version:** 0.4.1  
 **Status:** Active — current status is mixed by phase, profile and target. Implementation state comes from the generated dashboards under `docs/audit/generated/` (`compiler_progress.md`, `runtime_execution_matrix.md`) and `docs/audit/op_target_conformance.md`; `docs/spec/COMPILER_REFERENCE.md` §4 summarizes it.  
 **Authority:** This document defines conformance profiles. API, compiler, IR, and runtime disputes are resolved by the authority tree in `docs/README.md`.
 
+> **Revision 0.4.1 (2026-12-09).** Region-privilege enforcement landed
+> (`TesseraPrivilegeError`, diagnostic `REGION_PRIVILEGE_CONFLICT`), closing the
+> §4.2.1 gap. The requirement is restated to say *when* a conflict is
+> detectable: aliasing between two distinct parameters is a property of the
+> values bound to them, so it is rejected at decoration time when already fixed
+> (parameter defaults) and otherwise at call time before any lowering
+> (`PYTHON_API_SPEC §3`).
+>
 > **Revision 0.4.0 (2026-12-09).** Rewritten against the code at `01cb64bfa`.
 > Profile T1 is redefined **per target lane** around the parts that execute
 > (sm_120, gfx1151, gfx1201, Apple GPU); the SM_90 / SM_100 requirements move
@@ -160,8 +168,8 @@ sm_90 and has neither `wgmma` nor `tcgen05`).
 **Current status:** A T1 **compiler subset** exists for every lane in §4.2.2
 (`implemented`/`lit-testable`). Native execution exists on the four lanes in
 §4.2.2 for the op families their `runtime_execution_matrix.md` rows name; no
-lane is T1 conformant yet, because the §4.2.1 error requirements are not all met
-(region-privilege enforcement is a recorded gap). Full T1 native hardware
+lane is T1 conformant yet: each lane still owes the per-lane evidence in §4.2.2
+and Appendix A on its claimed part. Full T1 native hardware
 conformance requires hardware-backed CUDA/HIP/device runtime tests on the
 claimed part.
 
@@ -190,12 +198,13 @@ claimed part.
 
 **Required error behavior under T1 (in addition to T0):**
 
-- Conflicting region privileges (two `write` regions, or `write` + `reduce`, on
-  overlapping data) **shall** be rejected at decoration time.
-  **Gap (2026-12-09):** no implementation exists. `PYTHON_API_SPEC §16` and the
-  `tessera.distributed.region` docstring name `TesseraPrivilegeError`, but the
-  class is not defined and nothing checks overlap. Until it lands, no lane is
-  T1 conformant.
+- Conflicting region privileges on overlapping storage (`write` with any other
+  region, or two reductions with different ops) **shall** raise
+  `TesseraPrivilegeError` (diagnostic `REGION_PRIVILEGE_CONFLICT`): at
+  decoration time when the aliasing is already fixed (overlapping parameter
+  defaults), otherwise at call time before any lowering or launch
+  (`PYTHON_API_SPEC §3`; `tests/unit/test_region_privilege_conflict.py`).
+  The check is lane-independent: it runs in `@jit` before target dispatch.
 - A runtime C ABI call with a null stream returns `TSR_STATUS_INVALID_ARGUMENT`
   (not a crash).
 - `tsrMalloc` returns `TSR_STATUS_OUT_OF_MEMORY` when the backend allocation
@@ -400,8 +409,9 @@ A conformant implementation **shall** report violations with:
   (`tessera.compiler.fallback`), `MockCollectiveError`
   (`tessera.testing.mock_collective`), and the `TesseraError` family of
   `tessera.diagnostics` (`TesseraShapeError`, `TesseraTypeError`,
-  `TesseraTargetError`, `TesseraNotImplementedError`). `TesseraPrivilegeError`
-  is specified but not yet defined (§4.2.1 gap).
+  `TesseraTargetError`, `TesseraNotImplementedError`), and
+  `TesseraPrivilegeError` (`tessera.distributed.region`, a subclass of
+  `TesseraConstraintError`).
 - A human-readable message identifying the offending dimension path, op, or
   constraint
 - Source file and line number when the MLIR `loc` attribute is available
@@ -434,7 +444,7 @@ the conformance contract:
 
 Tessera conformance profiles are versioned together with the project.
 
-**Current conformance version:** 0.4.0
+**Current conformance version:** 0.4.1
 
 Profile requirements **shall not** be removed in a minor version bump
 (0.x.0). They **may** be added in a minor version. They **may** be added,
@@ -477,7 +487,7 @@ For T1 on a lane, additionally:
 - [ ] The lane's device tests run (not skip) and pass on the claimed part, with the toolkit env sourced
 - [ ] Every claimed op family has a `native_gpu` row for the lane in `runtime_execution_matrix.md`
 - [ ] A call every native route declines does not report `execution_kind == "native_gpu"`
-- [ ] Conflicting `write` regions are rejected at decoration time (open gap, §4.2.1)
+- [ ] Conflicting `Region` privileges on overlapping storage raise `TesseraPrivilegeError` (§4.2.1; implemented lane-independently, checked off by the T1 claim's own run of `tests/unit/test_region_privilege_conflict.py`)
 
 For T1-DC (hardware-gated), additionally:
 

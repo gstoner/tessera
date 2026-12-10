@@ -275,3 +275,26 @@ def test_ir_proof_reports_a_failed_trace_as_missing(monkeypatch):
     finally:
         monkeypatch.undo()
         _fresh_proof_state()
+
+
+def test_generic_rocm_column_ignores_the_host_chip_pin(monkeypatch):
+    # The dashboard is committed and keyed on target names, so regenerating it
+    # on Tajasarus (env.sh exports TESSERA_ROCM_CHIP=gfx1201) must give the
+    # same `rocm` column as any other host. Before the fix fp32 flash_attn was
+    # refused for rocm_gfx1201 there and the cell went `missing`.
+    _fresh_proof_state()
+    baseline = cm._ir_proof("flash_attn", "rocm")
+    assert baseline.graph_emitted == cm.PROOF_COMPLETE
+    try:
+        for chip in ("gfx1201", "gfx1151"):
+            _fresh_proof_state()
+            monkeypatch.setenv("TESSERA_ROCM_CHIP", chip)
+            monkeypatch.setenv("TESSERA_ROCM_ARCH", chip)
+            assert cm._ir_proof("flash_attn", "rocm") == baseline
+            # The pin is restored for the rest of the process, not dropped.
+            import os
+            assert os.environ["TESSERA_ROCM_CHIP"] == chip
+            assert os.environ["TESSERA_ROCM_ARCH"] == chip
+    finally:
+        monkeypatch.undo()
+        _fresh_proof_state()

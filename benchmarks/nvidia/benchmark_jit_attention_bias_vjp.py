@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import tessera as ts
 from tessera.compiler.emit.nvidia_cuda import NvidiaDeviceSession
-from tests._support.nvidia import nvidia_cuda_host_ready
+from tests._support.nvidia import nvidia_cuda_host_ready, selected_tessera_opt
 from benchmarks.nvidia.benchmark_checkpoint_bias_gradient import reference
 from benchmarks.nvidia.benchmark_jit_attention_vjp import download
 
@@ -40,7 +40,7 @@ def run_case(shape, causal, wrt, samples=3, bias_shape=None):
     grad = (*grad[:3], grad[3].sum(axis=axes,keepdims=True))
     start=time.perf_counter_ns()
     program=function(wrt,causal).compile_native_attention_vjp(
-        *values[:4],compiler=Path(os.environ["TESSERA_OPT"]))
+        *values[:4],compiler=selected_tessera_opt())
     compile_ms=(time.perf_counter_ns()-start)/1e6
     capture_times=[];backward_times=[];errors=[]
     with NvidiaDeviceSession() as session:

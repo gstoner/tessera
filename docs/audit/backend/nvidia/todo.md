@@ -5,6 +5,36 @@ owner: NVIDIA backend
 target: nvidia_sm120
 last_updated: 2026-12-10
 ---
+## NVIDIA-BENCH-COMPILER-RESOLVE-2026-12-10 — sm_120 attention harnesses resolve tessera-opt instead of reading a raw env var
+
+Owner: NVIDIA device harnesses (`tests/_support/nvidia.py`,
+`benchmarks/nvidia/benchmark_{attention_argument_order,jit_attention_bias_vjp}.py`);
+sync `NVIDIA-BENCH-COMPILER-RESOLVE-2026-12-10`.
+
+Shared contract changed: none. `compile_attention_vjp_program` already refuses
+any compiler other than `find_tessera_opt()` (which honors `TESSERA_OPT`
+first, then the `build` tree). The two `run_case` helpers read
+`os.environ["TESSERA_OPT"]` raw, so a plain unit sweep with the variable unset
+raised `KeyError` in five sm_120 cases
+(`test_permuted_frontend_capture_and_cotangents_execute_on_sm120` x3,
+`test_jit_bias_gradient_keeps_private_saved_generation_on_sm120` x2) instead of
+running them. They now call `selected_tessera_opt()`, which asks the same
+resolver and raises a named error when nothing is selected. With `TESSERA_OPT`
+set, the selected compiler is unchanged.
+
+Validation (The-Super-Bear, RTX 5070, at `593af1b17` + this change, sweep env
+without `TESSERA_OPT`): the five files that reach these helpers pass
+(112 passed); the five cases fail with `KeyError` without the change;
+`TESSERA_OPT=<build tessera-opt>` passes 19/19; `TESSERA_OPT=/nonexistent`
+skips with "requires native compiler". Not addressed: the other
+`benchmarks/nvidia` harnesses and `tests/device/nvidia` modules that still
+read `os.environ["TESSERA_OPT"]` (and three sibling variables) directly; the
+release gate exports them, and the 2026-12-10 unit sweep reached none of
+those reads (every other sm_120 unit case passed).
+
+Sibling outcomes: ROCm, Apple, x86 — not applicable (NVIDIA-only harnesses;
+no shared helper changed).
+
 ## CONFORMANCE-HOST-PIN-2026-12-10 — the conformance dashboard's generic columns no longer follow the host's chip pin
 
 Owner: audit generator (`compiler/conformance_matrix.py`,

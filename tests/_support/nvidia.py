@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import warnings
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -51,6 +52,27 @@ def require_nvidia_mma_runtime() -> Any:
     if not rt._nvidia_mma_runtime_available():
         pytest.skip("no usable NVIDIA CUDA device")
     return rt
+
+
+def selected_tessera_opt() -> Path:
+    """The tessera-opt the native attention programs will accept.
+
+    ``compile_attention_vjp_program`` refuses any compiler other than
+    ``find_tessera_opt()`` -- which honors ``TESSERA_OPT`` first and otherwise
+    picks the ``build`` tree -- so a harness that reads ``os.environ["TESSERA_OPT"]``
+    raw adds nothing but a ``KeyError`` when the variable is unset (a plain unit
+    sweep on The-Super-Bear: five sm_120 cases, 2026-12-10). Ask the same
+    resolver instead, and fail with a named reason when it finds nothing.
+    """
+    from tessera.compiler.scheduled_matmul import find_tessera_opt
+
+    selected = find_tessera_opt()
+    if selected is None:
+        raise RuntimeError(
+            "no tessera-opt selected: build build/tools/tessera-opt/tessera-opt, "
+            "set TESSERA_BUILD_DIR, or point TESSERA_OPT at an existing binary"
+        )
+    return selected
 
 
 def nvidia_cuda_host_ready() -> bool:

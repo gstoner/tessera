@@ -324,12 +324,19 @@ def test_front_door_records_value_target_ir_in_runtime_metadata():
     )
     # This intentionally swaps in synthetic Target IR.  Keep the synthetic
     # NativeImageArtifact coherent with that IR so the front-door provenance
-    # check is still exercised, rather than bypassed.
+    # check is still exercised, rather than bypassed.  A host that cannot
+    # package Apple CPU natively (no runtime library, or a tessera-opt built
+    # without the Apple backend -- e.g. a TESSERA_OPT pointing at such a tree)
+    # compiles no image, so there is no provenance to keep coherent; the
+    # classification below must hold either way.
+    native_image = res.bundle.native_image
+    if native_image is not None:
+        native_image = dataclasses.replace(
+            native_image, target_ir_digest=stable_hash(value_ir))
     value_bundle = dataclasses.replace(
         res.bundle,
         target_ir=LoweringArtifact("target", value_ir),
-        native_image=dataclasses.replace(
-            res.bundle.native_image, target_ir_digest=stable_hash(value_ir)),
+        native_image=native_image,
         # This fixture validates Target-IR classification.  It does not model a
         # new compiler package, so it must not retain the descriptor whose
         # image digest belongs to the replaced IR.

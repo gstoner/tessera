@@ -170,8 +170,8 @@ def test_context_clear_drains_idle_owner_pools_before_images(monkeypatch):
     calls = []
     movement = SimpleNamespace(
         tessera_rocm_movement_clear_current=_recording(calls, "movement"),
-        tessera_rocm_nvfp4_cache_clear=_recording(calls, "nvfp4"),
-        tessera_rocm_program_cache_clear=_recording(calls, "program"))
+        tessera_rocm_nvfp4_cache_clear_current=_recording(calls, "nvfp4"),
+        tessera_rocm_program_cache_clear_current=_recording(calls, "program"))
     images = SimpleNamespace(tessera_rocm_image_clear_current=_recording(calls, "images"))
     monkeypatch.setattr(rt, "_rocm_native_movement_runtime", movement)
     monkeypatch.setattr(rt, "_rocm_native_image_runtime", images)
@@ -185,10 +185,10 @@ def test_context_clear_reports_a_failed_idle_pool_drain(monkeypatch):
     calls = []
     movement = SimpleNamespace(
         tessera_rocm_movement_clear_current=_recording(calls, "movement"),
-        tessera_rocm_program_cache_clear=_recording(calls, "program", rc=2))
+        tessera_rocm_program_cache_clear_current=_recording(calls, "program", rc=2))
     images = SimpleNamespace(tessera_rocm_image_clear_current=_recording(calls, "images"))
     monkeypatch.setattr(rt, "_rocm_native_movement_runtime", movement)
     monkeypatch.setattr(rt, "_rocm_native_image_runtime", images)
-    with pytest.raises(RuntimeError, match="tessera_rocm_program_cache_clear failed rc=2"):
+    with pytest.raises(RuntimeError, match="tessera_rocm_program_cache_clear_current failed rc=2"):
         rt._clear_rocm_native_image_cache()
     assert calls == ["movement", "program"]  # an older library without the NVFP4 drain is tolerated

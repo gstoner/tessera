@@ -1428,6 +1428,23 @@ extern "C" int tessera_rocm_program_cache_stats(
   return 0;
 } catch (...) { return 12; }
 
+// Context-scoped drain for a context clear: retire only the idle owners of
+// the current device/context and leave other contexts' owners pooled, so an
+// unrelated cached program cannot block clearing this context.
+extern "C" int tessera_rocm_program_cache_clear_current() try {
+  if (getpid() != process) return 2;
+  auto &pool=state(); std::lock_guard<std::mutex> guard(pool.mutex);
+  for (auto it=pool.idle.begin(); it!=pool.idle.end();) {
+    auto &p=**it;
+    if (!identity(p)) { ++it; continue; }
+    p.poisoned=true;
+    int rc=clean(p); if (rc) return rc;
+    pool.idleBytes-=p.allocationBytes;
+    it=pool.idle.erase(it);
+  }
+  return 0;
+} catch (...) { return 12; }
+
 extern "C" int tessera_rocm_program_cache_clear() try {
   if (getpid() != process) return 2;
   auto &pool=state(); std::lock_guard<std::mutex> guard(pool.mutex);

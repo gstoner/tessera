@@ -4327,6 +4327,7 @@ class JitFn:
             raise ValueError("resident movement requires the matching native prepared runtime")
         return call, ordered
 
+    @_holds_concrete_signature
     def prepare_native_movement(self, *args, **kwargs):
         """Prepare native-owned static ROCm paged-read or token-gather storage."""
         call, ordered = self._prepare_native_movement_binding(args, kwargs)
@@ -4338,6 +4339,7 @@ class JitFn:
             owner.close()
             raise
 
+    @_holds_concrete_signature
     def prepare_native_paged_softmax(self, consumer, *args, **kwargs):
         """Bind two native frontend packages with an owned paged-read edge.
 

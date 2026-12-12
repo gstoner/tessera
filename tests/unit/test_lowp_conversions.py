@@ -47,7 +47,17 @@ def test_packed_producers_convert_in_process_without_duplicate_kernel_attrs(dire
     compiler = os.environ.get('TESSERA_OPT')
     if not compiler or not Path(compiler).is_file():
         pytest.skip('requires built tessera-opt')
+    # The generators are ROCm backend passes. A tessera-opt built without that
+    # backend (an NVIDIA or Apple-only box that still exports TESSERA_OPT)
+    # cannot evaluate this lane; probe the binary instead of letting the
+    # unregistered pipeline surface as a CalledProcessError failure.
+    from tests._support.compiler_tool import registered_passes
+    if generate not in registered_passes(Path(compiler)):
+        pytest.skip(f"this host's tessera-opt has no ROCm backend (pass '{generate}' "
+                    "not registered); evaluate on a ROCm box")
     pipeline = f'builtin.module({generate},gpu.module(convert-scf-to-cf,convert-gpu-to-rocdl,reconcile-unrealized-casts))'
-    result = subprocess.run([compiler,'--allow-unregistered-dialect',f'--pass-pipeline={pipeline}'],
-        input='module {'+directive+'}',text=True,capture_output=True,check=True).stdout
+    proc = subprocess.run([compiler,'--allow-unregistered-dialect',f'--pass-pipeline={pipeline}'],
+        input='module {'+directive+'}',text=True,capture_output=True,check=False)
+    assert proc.returncode == 0, proc.stderr
+    result = proc.stdout
     assert 'llvm.func' in result and 'rocdl.kernel' in result

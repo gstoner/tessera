@@ -174,8 +174,8 @@ class TestROCmToolchainPin:
             TESSERA_TARGET_HIP,
             TESSERA_TARGET_RCCL_MIN,
         )
-        assert TESSERA_TARGET_ROCM == "10.0"    # measured on both ROCm boxes 2026-09-15
-        assert TESSERA_TARGET_HIP == "7.15"
+        assert TESSERA_TARGET_ROCM == "10.2"    # measured on both ROCm boxes 2026-12-12
+        assert TESSERA_TARGET_HIP == "7.17"
         assert TESSERA_TARGET_RCCL_MIN == "2.22"
 
     def test_hipcc_arch_strings(self):

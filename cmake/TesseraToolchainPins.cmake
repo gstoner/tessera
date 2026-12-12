@@ -5,7 +5,7 @@
 #
 #   * CUDA Toolkit 13.4 (matches TESSERA_TARGET_CUDA_TOOLKIT
 #     in python/tessera/compiler/gpu_target.py)
-#   * ROCm 10.0 + HIP 7.15 (matches TESSERA_TARGET_ROCM in
+#   * ROCm 10.2 + HIP 7.17 (matches TESSERA_TARGET_ROCM in
 #     python/tessera/compiler/rocm_target.py)
 #
 # Designed to be hardware-free — only the *toolchain* is required, not
@@ -16,7 +16,7 @@
 #
 #     include(cmake/TesseraToolchainPins.cmake)
 #     tessera_pin_cuda_toolkit(13.4)        # exits with error if version <13.4
-#     tessera_pin_rocm(7.15)                # exits with error if HIP version <7.15 (ROCm 10.0)
+#     tessera_pin_rocm(7.17)                # exits with error unless HIP major.minor == 7.17 (ROCm 10.2)
 #
 # Both functions are no-ops when TESSERA_SKIP_TOOLCHAIN_PIN is set, so
 # CI configurations that intentionally use older toolchains can still
@@ -55,8 +55,8 @@ set(TESSERA_REQUIRED_LLVM_VERSION   "23.1.1" CACHE STRING "Exact LLVM/MLIR versi
 set(TESSERA_LLVM_PIN_MODE "exact" CACHE STRING "LLVM/MLIR pin enforcement: exact (fleet and CI, default) or minor (explicit local experiment only)")
 set_property(CACHE TESSERA_LLVM_PIN_MODE PROPERTY STRINGS exact minor)
 
-set(TESSERA_REQUIRED_ROCM_VERSION   "10.0"   CACHE STRING "Required minimum ROCm version (measured 10.0.0 on Princess-Luna + Tajasarus, 2026-09-15)")
-set(TESSERA_REQUIRED_HIP_VERSION    "7.15"   CACHE STRING "Required minimum HIP version (measured 7.15.26333)")
+set(TESSERA_REQUIRED_ROCM_VERSION   "10.2"   CACHE STRING "Required minimum ROCm version (measured 10.2.0 on Princess-Luna + Tajasarus, 2026-12-12)")
+set(TESSERA_REQUIRED_HIP_VERSION    "7.17"   CACHE STRING "Required minimum HIP version (measured 7.17.26434)")
 set(TESSERA_REQUIRED_RCCL_VERSION   "2.22"   CACHE STRING "Required minimum RCCL version")
 set(TESSERA_REQUIRED_ROCBLAS_VERSION "5.0.0" CACHE STRING "Required minimum rocBLAS version")
 
@@ -252,11 +252,11 @@ function(tessera_pin_rocm required_version)
 
     # EXACT major.minor, for the same reason as CUDA above.
     #
-    # NOTE the argument: this function takes the **HIP** version (7.15), not the
-    # ROCm version (10.0), while the file defines BOTH
+    # NOTE the argument: this function takes the **HIP** version (7.17), not the
+    # ROCm version (10.2), while the file defines BOTH
     # TESSERA_REQUIRED_HIP_VERSION and TESSERA_REQUIRED_ROCM_VERSION. Passing
     # the ROCm one -- which is what the function's name invites -- demands
-    # hip >= 10.0 and fails on every AMD box in the fleet.
+    # hip >= 10.2 and fails on every AMD box in the fleet.
     string(REGEX MATCH "^[0-9]+\\.[0-9]+" _tessera_hip_found "${hip_VERSION}")
     if(NOT _tessera_hip_found VERSION_EQUAL ${required_version})
         message(FATAL_ERROR

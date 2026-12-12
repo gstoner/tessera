@@ -19,7 +19,7 @@ in five minutes.
 - pip
 
 GPU artifact validation is pinned to **CUDA 13.4** (PTX ISA 9.4; the fleet's driver 610.88 JIT-compiles PTX ≤ 9.3, so driver-JIT'd kernels are stamped for the driver) for NVIDIA and
-**ROCm 10.0 / HIP 7.15** for AMD (measured on the fleet 2026-09-15). Native GPU
+**ROCm 10.2 / HIP 7.17** for AMD (measured on the fleet 2026-12-12). Native GPU
 execution is hardware-gated by target; all examples here run on CPU so no
 accelerator is needed to start.
 
@@ -92,7 +92,7 @@ cmake -S . -B build -G Ninja \
 ninja -C build tessera-opt
 ```
 
-### Ubuntu 26.04 LTS — x86 + ROCm 10.0 backend
+### Ubuntu 26.04 LTS — x86 + ROCm 10.2 backend
 
 One script provisions matched LLVM/MLIR 23.1 from apt.llvm.org, the base build
 deps, and a project-local `.venv`. It needs `sudo` for the apt steps and is
@@ -105,7 +105,7 @@ source scripts/_rocm_env.sh
 ```
 
 Then configure + build the compiler with the ROCm Target IR backend (ROCm
-**10.0** at `/opt/rocm/core`; kernel execution needs the GPU visible in WSL as
+**10.2** at `/opt/rocm/core`; kernel execution needs the GPU visible in WSL as
 `/dev/dxg` — the build itself needs no GPU). `scripts/_rocm_env.sh` must be
 sourced before any device pytest: a bare shell has no `ld.lld` for hsaco
 serialization and binds `libamdhip64` against the wrong ROCm.

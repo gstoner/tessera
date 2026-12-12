@@ -249,3 +249,30 @@ def test_moe_reference_ad_matches_gather_scatter_adjoint_and_finite_difference(p
     np.testing.assert_array_equal(reverse, expected_reverse)
     _, zero = jvp_moe_dispatch((x, route), (None, None))
     np.testing.assert_array_equal(zero, np.zeros_like(out))
+
+
+@pytest.mark.parametrize("entry", ["prepare_native_movement", "prepare_native_paged_softmax"])
+def test_prepare_entrypoints_hold_the_concrete_signature(entry, monkeypatch):
+    """The prepare entrypoints take the call's arguments, so the binding they
+    build may read the compiled program exactly as a call does. Before this,
+    an unannotated ``paged`` refused with JIT_UNSPECIALIZED_SIGNATURE inside
+    ``prepare_native_paged_softmax`` (the consumer edge never called ``fn``).
+    Host-free: the binding is replaced by a probe that only reads the graph.
+    """
+    from tessera.compiler.jit import JitFn
+
+    class Probe(Exception):
+        pass
+
+    def binding(self, args, kwargs):
+        assert self.graph_ir is not None  # the read the guard used to refuse
+        raise Probe
+
+    monkeypatch.setattr(JitFn, "_prepare_native_movement_binding", binding)
+    fn = ts.jit(target="rocm_gfx1201")(paged)
+    x = np.zeros((4, 4, 3, 8), np.float32)
+    table = np.array([2, 0, 3, 1], np.int32)
+    extra = (ts.jit(target="rocm_gfx1201")(lambda v: ts.ops.softmax(v, axis=-1)),) \
+        if entry == "prepare_native_paged_softmax" else ()
+    with pytest.raises(Probe):
+        getattr(fn, entry)(*extra, x, table)

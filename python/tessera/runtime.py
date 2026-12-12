@@ -9552,6 +9552,23 @@ def _clear_rocm_native_image_cache() -> None:
         rc = movement.tessera_rocm_movement_clear_current()
         if rc:
             raise RuntimeError(f"ROCm native movement clear failed rc={rc}")
+        # The same library keeps idle pools of completed program and NVFP4
+        # owners for reuse, and each retains its image leases. Drain this
+        # context's owners first, or the image clear below refuses (rc=5) on a
+        # lease no live owner holds -- a closed program left in the pool by an
+        # earlier caller. The *_clear_current drains skip other contexts' idle
+        # owners, as the movement and image clears do; a library without them
+        # predates the pools' lease retention reaching this clear.
+        for symbol in ("tessera_rocm_nvfp4_cache_clear_current",
+                       "tessera_rocm_program_cache_clear_current"):
+            drain = getattr(movement, symbol, None)
+            if drain is None:
+                continue
+            drain.argtypes = []
+            drain.restype = ctypes.c_int
+            rc = drain()
+            if rc:
+                raise RuntimeError(f"ROCm native idle-pool drain {symbol} failed rc={rc}")
     # Disabling new cache acquisitions must not hide already retained modules.
     lib = _rocm_native_image_runtime or _load_rocm_native_image_runtime()
     if lib is not None:

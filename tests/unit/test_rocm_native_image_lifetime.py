@@ -152,3 +152,43 @@ def test_cache_optout_does_not_hide_explicit_context_clear(monkeypatch):
     assert rt._load_rocm_native_image_runtime() is None
     rt._clear_rocm_native_image_cache()
     assert calls == ["clear"]
+
+
+def _recording(calls, name, rc=0):
+    def call():
+        calls.append(name)
+        return rc
+    return call
+
+
+def test_context_clear_drains_idle_owner_pools_before_images(monkeypatch):
+    """Idle program/NVFP4 owners retain image leases, so the image clear must
+    follow their drain; before this, a closed NVFP4 program left in the pool by
+    an earlier test made every later clear fail rc=5 (gfx1201 sweep)."""
+    from types import SimpleNamespace
+    from tessera import runtime as rt
+    calls = []
+    movement = SimpleNamespace(
+        tessera_rocm_movement_clear_current=_recording(calls, "movement"),
+        tessera_rocm_nvfp4_cache_clear_current=_recording(calls, "nvfp4"),
+        tessera_rocm_program_cache_clear_current=_recording(calls, "program"))
+    images = SimpleNamespace(tessera_rocm_image_clear_current=_recording(calls, "images"))
+    monkeypatch.setattr(rt, "_rocm_native_movement_runtime", movement)
+    monkeypatch.setattr(rt, "_rocm_native_image_runtime", images)
+    rt._clear_rocm_native_image_cache()
+    assert calls == ["movement", "nvfp4", "program", "images"]
+
+
+def test_context_clear_reports_a_failed_idle_pool_drain(monkeypatch):
+    from types import SimpleNamespace
+    from tessera import runtime as rt
+    calls = []
+    movement = SimpleNamespace(
+        tessera_rocm_movement_clear_current=_recording(calls, "movement"),
+        tessera_rocm_program_cache_clear_current=_recording(calls, "program", rc=2))
+    images = SimpleNamespace(tessera_rocm_image_clear_current=_recording(calls, "images"))
+    monkeypatch.setattr(rt, "_rocm_native_movement_runtime", movement)
+    monkeypatch.setattr(rt, "_rocm_native_image_runtime", images)
+    with pytest.raises(RuntimeError, match="tessera_rocm_program_cache_clear_current failed rc=2"):
+        rt._clear_rocm_native_image_cache()
+    assert calls == ["movement", "program"]  # an older library without the NVFP4 drain is tolerated

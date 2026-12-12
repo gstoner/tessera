@@ -6,6 +6,10 @@ import pytest
 from tessera.compiler.native_gpu_storage import _run
 from tessera.compiler.native_public_result import _prepare
 from tessera.compiler.rocm_pipeline import ROCMExecutablePipeline
+from tessera.compiler.llvm_tools import llvm_bin_dir
+
+# Matched LLVM 23 bin dir (TESSERA_LLVM_BIN, else the canonical fleet prefixes).
+LLVM23 = llvm_bin_dir() or Path('/usr/lib/llvm-23/bin')
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -20,7 +24,7 @@ def buffered(source,role):
     path=compiler()
     exported=_run(path,'--tessera-autodiff-paired=box-product-scalars=true export-product='+role,source=source)
     native=_run(path,'--tessera-to-linalg',source=exported)
-    return _run(Path('/usr/lib/llvm-23/bin/mlir-opt'),'--allow-unregistered-dialect','--convert-elementwise-to-linalg',
+    return _run((LLVM23 / 'mlir-opt'),'--allow-unregistered-dialect','--convert-elementwise-to-linalg',
         '--one-shot-bufferize=bufferize-function-boundaries function-boundary-type-conversion=identity-layout-map',
         '--convert-linalg-to-loops','--canonicalize',source=native)
 

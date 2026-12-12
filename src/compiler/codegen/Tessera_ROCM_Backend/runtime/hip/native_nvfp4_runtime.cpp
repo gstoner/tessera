@@ -618,6 +618,21 @@ extern "C" int tessera_rocm_nvfp4_release_cached(uint64_t handle) try {
   pool.cacheKeys.erase(handle);programs.erase(found);return 0;
 } catch(...) {return 12;}
 
+// Context-scoped drain for a context clear (see the program runtime's twin):
+// other contexts' idle owners stay pooled instead of failing the drain.
+extern "C" int tessera_rocm_nvfp4_cache_clear_current() try {
+  if(getpid()!=ownerProcess)return 2;
+  std::lock_guard<std::mutex> lock(mutex);
+  auto &pool=state();
+  for(auto it=pool.idle.begin();it!=pool.idle.end();) {
+    if(!identity(*it->program)){++it;continue;}
+    it->program->poisoned=true;
+    int rc=clean(*it->program);if(rc)return rc;
+    pool.idleBytes-=it->bytes;it=pool.idle.erase(it);
+  }
+  return 0;
+} catch(...) {return 12;}
+
 extern "C" int tessera_rocm_nvfp4_cache_clear() try {
   if(getpid()!=ownerProcess)return 2;
   std::lock_guard<std::mutex> lock(mutex);

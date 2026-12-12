@@ -11,6 +11,10 @@ from tessera.compiler.native_ann import prepare_native_ann, affine_error_bound
 from tessera.compiler.scheduled_matmul import find_tessera_opt, run_tessera_opt
 from tessera.compiler.native_ann_gpu import NativeANNDeviceRegistration, ANN_GPU
 from tessera.compiler.emit import candidate as registry
+from tessera.compiler.llvm_tools import llvm_bin_dir
+
+# Matched LLVM 23 bin dir (TESSERA_LLVM_BIN, else the canonical fleet prefixes).
+LLVM23 = llvm_bin_dir() or Path('/usr/lib/llvm-23/bin')
 
 pytestmark = pytest.mark.skipif(find_tessera_opt() is None, reason="native compiler required")
 
@@ -85,11 +89,11 @@ def test_gpu_arbiter_keeps_zero_budget_incumbent_and_retires_candidates(monkeypa
 
 def test_native_elementwise_fusion_pipeline_is_serialized_and_replayed():
     require_native_storage_lane('rocm')  # packages a gfx1151 HSACO; needs a ROCm toolkit, not a device
-    if not Path("/usr/lib/llvm-23/bin/mlir-opt").exists():
+    if not (LLVM23 / 'mlir-opt').exists():
         pytest.skip("native LLVM 23 tools required")
     from tessera.compiler.native_ann_gpu import materialize_native_ann_gpu
     pair=prepare_native_ann(source(),allow_reassociation=True)
-    physical=materialize_native_ann_gpu(pair,compiler=tool(),llvm_bin=Path('/usr/lib/llvm-23/bin'),
+    physical=materialize_native_ann_gpu(pair,compiler=tool(),llvm_bin=LLVM23,
                                        backend='rocm',chip='gfx1151',fuse_elementwise=True)
     assert 'tessera.ann.pipeline = "elementwise-fused-v1"' in physical.transformed.arena_ir
     physical.validate()

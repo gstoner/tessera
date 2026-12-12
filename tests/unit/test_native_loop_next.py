@@ -10,6 +10,10 @@ from tessera.compiler.native_ann import prepare_native_ann, affine_error_bound, 
 from tessera.compiler.native_ann_gpu import materialize_native_ann_gpu
 from benchmarks.record_native_tape_extensions import data_while_source
 from test_native_ann_composition import source
+from tessera.compiler.llvm_tools import llvm_bin_dir
+
+# Matched LLVM 23 bin dir (TESSERA_LLVM_BIN, else the canonical fleet prefixes).
+LLVM23 = llvm_bin_dir() or Path('/usr/lib/llvm-23/bin')
 
 
 def compiler():
@@ -83,7 +87,7 @@ def test_sum_bound_accounts_for_growth_and_rounding():
 @pytest.mark.parametrize("summed", [False, True])
 def test_row_parallel_artifact_replays_and_projects_launch(summed):
     tool = compiler()
-    if not Path("/usr/lib/llvm-23/bin/mlir-opt").exists():
+    if not (LLVM23 / 'mlir-opt').exists():
         pytest.skip("LLVM 23 required")
     if not Path("/opt/rocm/llvm/bin/ld.lld").exists():
         pytest.skip("ROCm toolkit linker required for gfx1151 binary materialization")
@@ -91,7 +95,7 @@ def test_row_parallel_artifact_replays_and_projects_launch(summed):
     physical = materialize_native_ann_gpu(
         pair,
         compiler=tool,
-        llvm_bin=Path("/usr/lib/llvm-23/bin"),
+        llvm_bin=LLVM23,
         backend="rocm",
         chip="gfx1151",
         fuse_elementwise=True,

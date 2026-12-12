@@ -8,11 +8,15 @@ import shutil
 import subprocess
 
 import pytest
+from tessera.compiler.llvm_tools import llvm_bin_dir
+
+# Matched LLVM 23 bin dir (TESSERA_LLVM_BIN, else the canonical fleet prefixes).
+LLVM23 = llvm_bin_dir() or Path('/usr/lib/llvm-23/bin')
 
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests/fixtures/x86_composed_layout_exec.mlir"
-LLVM_BIN = Path("/usr/lib/llvm-23/bin")
+LLVM_BIN = LLVM23
 
 
 def _tool(name: str, *, repo_candidate: Path | None = None) -> str:

@@ -4,6 +4,10 @@ import re
 import subprocess
 import pytest
 from tessera.compiler.scheduled_matmul import find_tessera_opt
+from tessera.compiler.llvm_tools import llvm_bin_dir
+
+# Matched LLVM 23 bin dir (TESSERA_LLVM_BIN, else the canonical fleet prefixes).
+LLVM23 = llvm_bin_dir() or Path('/usr/lib/llvm-23/bin')
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -62,7 +66,7 @@ def test_stale_partial_or_unreleased_generation_cannot_coalesce(compiler, before
 def test_apple_materializer_keeps_arena_offsets_and_native_sizer(compiler):
     from tessera.compiler.apple_native_arena import materialize_apple_arena
     source = (ROOT / 'tests/tessera-ir/phase3/tile_dynamic_gpu_nested_device.mlir').read_text()
-    artifact = materialize_apple_arena(source, compiler=Path(compiler), llvm_bin=Path('/usr/lib/llvm-23/bin'))
+    artifact = materialize_apple_arena(source, compiler=Path(compiler), llvm_bin=LLVM23)
     assert 'threadgroup uchar* arena [[threadgroup(0)]]' in artifact.msl
     assert 'reinterpret_cast<threadgroup float*>(arena +' in artifact.msl
     assert 'threadgroup_barrier(mem_flags::mem_threadgroup)' in artifact.msl

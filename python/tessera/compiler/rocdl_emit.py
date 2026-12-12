@@ -1045,8 +1045,15 @@ class LlcResult:
 
 
 def _find_llc() -> str | None:
-    # Canonical LLVM 23 locations only. A different AMDGPU backend would
-    # invalidate the repository's single-major build and proof contract.
+    # LLVM 23 only. A different AMDGPU backend would invalidate the
+    # repository's single-major build and proof contract. The shared resolver
+    # comes first so a host whose LLVM 23 lives outside the canonical prefixes
+    # (TESSERA_LLVM_BIN, e.g. Tajasarus's assertions install) is found.
+    from tessera.compiler.llvm_tools import llvm_bin_dir
+
+    resolved = llvm_bin_dir()
+    if resolved is not None and (resolved / "llc").is_file():
+        return str(resolved / "llc")
     fixed = (
         # Homebrew's `llvm` keg is LLVM 23 as of 2026-08-28 (the manual
         # /opt/homebrew/llvm-23.1.0-rc1 install it replaced is removed).

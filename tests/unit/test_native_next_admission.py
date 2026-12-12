@@ -11,6 +11,10 @@ from tessera.compiler.native_persistent_tape import materialize_persistent_tape
 from benchmarks.record_native_tape_extensions import data_while_source, predicate_source
 from test_native_ann_composition import source
 from tests._support.environment import require_native_storage_lane
+from tessera.compiler.llvm_tools import llvm_bin_dir
+
+# Matched LLVM 23 bin dir (TESSERA_LLVM_BIN, else the canonical fleet prefixes).
+LLVM23 = llvm_bin_dir() or Path('/usr/lib/llvm-23/bin')
 
 
 def relu_source():
@@ -46,7 +50,7 @@ def test_data_dependent_while_preserves_native_checkpoint_and_scalar_storage():
     from tests._support.rocm_build import require_rocm_hsaco_toolkit
     require_rocm_hsaco_toolkit()  # packages a gfx1151 HSACO
     pair=materialize_persistent_tape(data_while_source(),compiler=compiler(),
-        llvm_bin=Path('/usr/lib/llvm-23/bin'),backend='rocm',chip='gfx1151')
+        llvm_bin=LLVM23,backend='rocm',chip='gfx1151')
     f,b=pair.validate()
     assert any('i64>' in t for t in f['results'])
     assert 'scf.while' not in pair.forward.arena_ir.split('gpu.module',1)[1]
@@ -60,7 +64,7 @@ def test_data_while_requires_actual_conjunctive_capacity():
     require_rocm_hsaco_toolkit()  # packages a gfx1151 HSACO
     text=data_while_source().replace('arith.andi %bounded, %active','arith.ori %bounded, %active')
     with pytest.raises((ValueError,subprocess.CalledProcessError)):
-        materialize_persistent_tape(text,compiler=compiler(),llvm_bin=Path('/usr/lib/llvm-23/bin'),backend='rocm',chip='gfx1151')
+        materialize_persistent_tape(text,compiler=compiler(),llvm_bin=LLVM23,backend='rocm',chip='gfx1151')
 
 
 def test_predicate_residual_is_losslessly_boxed():
@@ -98,10 +102,10 @@ def test_gpu_ann_source_replay_rejects_modified_lowered_program():
     from dataclasses import replace
     from tessera.compiler.native_ann_gpu import materialize_native_ann_gpu
     tool=compiler()
-    if not Path("/usr/lib/llvm-23/bin/mlir-opt").exists():
+    if not (LLVM23 / 'mlir-opt').exists():
         pytest.skip("LLVM 23 tools required")
     logical=prepare_native_ann(relu_source(),allow_reassociation=True)
-    pair=materialize_native_ann_gpu(logical,compiler=tool,llvm_bin=Path('/usr/lib/llvm-23/bin'),backend='rocm',chip='gfx1151')
+    pair=materialize_native_ann_gpu(logical,compiler=tool,llvm_bin=LLVM23,backend='rocm',chip='gfx1151')
     changed=replace(pair.original,arena_ir=pair.original.arena_ir+'\n')
     changed=replace(changed,binding_digest=changed._digest())
     with pytest.raises(ValueError,match='replay'):
@@ -112,7 +116,7 @@ def test_rank_zero_predicate_materializes_native_device_descriptor():
     require_native_storage_lane('rocm')  # packages a gfx1151 HSACO; needs a ROCm toolkit, not a device
     from tests._support.rocm_build import require_rocm_hsaco_toolkit
     require_rocm_hsaco_toolkit()  # packages a gfx1151 HSACO
-    pair=materialize_persistent_tape(predicate_source(),compiler=compiler(),llvm_bin=Path('/usr/lib/llvm-23/bin'),backend='rocm',chip='gfx1151')
+    pair=materialize_persistent_tape(predicate_source(),compiler=compiler(),llvm_bin=LLVM23,backend='rocm',chip='gfx1151')
     f,_=pair.validate()
     assert 'tensor<i8>' in f['results']
     assert 'array<0 x i64>' not in pair.forward.arena_ir

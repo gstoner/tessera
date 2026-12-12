@@ -3,6 +3,11 @@ import json
 from types import SimpleNamespace
 import pytest
 from tessera.compiler.native_public_result import NativeSourceVJP
+from pathlib import Path
+from tessera.compiler.llvm_tools import llvm_bin_dir
+
+# Matched LLVM 23 bin dir (TESSERA_LLVM_BIN, else the canonical fleet prefixes).
+LLVM23 = llvm_bin_dir() or Path('/usr/lib/llvm-23/bin')
 
 
 def program(role,pair='same'):
@@ -48,7 +53,7 @@ def test_public_scalar_residual_keeps_integer_storage():
     source=to_native_source_ir(trace(branch,np.ones(1,np.float32),source_control_flow=True),autodiff='reverse')
     exported=_run(compiler,'--tessera-autodiff-paired=box-product-scalars=true export-product=forward',source=source)
     native=_run(compiler,'--tessera-to-linalg',source=exported)
-    buffered=_run(Path('/usr/lib/llvm-23/bin/mlir-opt'),'--allow-unregistered-dialect','--convert-elementwise-to-linalg',
+    buffered=_run((LLVM23 / 'mlir-opt'),'--allow-unregistered-dialect','--convert-elementwise-to-linalg',
         '--one-shot-bufferize=bufferize-function-boundaries function-boundary-type-conversion=identity-layout-map',
         '--convert-linalg-to-loops','--canonicalize',source=native)
     _,metadata,_=_prepare(buffered,compiler,'nvidia',4)

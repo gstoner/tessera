@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import shutil
 import subprocess
 
 import numpy as np
@@ -179,8 +178,10 @@ def test_signed_int4_host_packing_order_and_range() -> None:
 def test_llvm23_gfx1151_scalar_width_and_signedness_probe(
     storage: str, llvm_type: str, instruction: str,
 ) -> None:
-    llc = shutil.which("llc-23") or "/usr/lib/llvm-23/bin/llc"
-    if not Path(llc).is_file():
+    from tessera.compiler.rocdl_emit import _find_llc
+
+    llc = _find_llc()
+    if llc is None:
         pytest.skip("LLVM 23 llc is unavailable")
     source = f"""
         define amdgpu_kernel void @dtype_probe(ptr addrspace(1) %src,

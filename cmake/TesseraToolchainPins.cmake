@@ -91,9 +91,12 @@ function(tessera_pin_cuda_toolkit required_version)
         message(FATAL_ERROR
             "Tessera pins CUDA Toolkit ${required_version} but this box has "
             "${_tessera_cuda_found} (${CUDAToolkit_VERSION}).\n"
-            "  Moving the fleet? Run: python scripts/bump_toolchain_pins.py --check\n"
+            "  Moving the fleet? Run: python scripts/bump_toolchain_pins.py\n"
             "  on the box that HAS this toolkit, then --write, then re-measure "
             "every performance row taken under the old pin.\n"
+            "  Already moved it? The pin is a cache variable, so an existing "
+            "build tree keeps the old value: reconfigure with "
+            "-UTESSERA_REQUIRED_CUDA_VERSION.\n"
             "  One-off override: -DTESSERA_SKIP_TOOLCHAIN_PIN=ON")
     endif()
 
@@ -262,9 +265,12 @@ function(tessera_pin_rocm required_version)
         message(FATAL_ERROR
             "Tessera pins HIP ${required_version} but this box has "
             "${_tessera_hip_found} (${hip_VERSION}).\n"
-            "  Moving the fleet? Run: python scripts/bump_toolchain_pins.py --check\n"
+            "  Moving the fleet? Run: python scripts/bump_toolchain_pins.py\n"
             "  on the box that HAS this toolkit, then --write, then re-measure "
             "every performance row taken under the old pin.\n"
+            "  Already moved it? The pins are cache variables, so an existing "
+            "build tree keeps the old values: reconfigure with "
+            "-UTESSERA_REQUIRED_HIP_VERSION -UTESSERA_REQUIRED_ROCM_VERSION.\n"
             "  Wiring this in? Pass TESSERA_REQUIRED_HIP_VERSION, not "
             "TESSERA_REQUIRED_ROCM_VERSION.\n"
             "  One-off override: -DTESSERA_SKIP_TOOLCHAIN_PIN=ON")

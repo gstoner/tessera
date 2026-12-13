@@ -1,0 +1,65 @@
+From 6ddc0e793855dfbb2f9b530605126d2b65c04e64 Mon Sep 17 00:00:00 2001
+From: Ajay GunaShekar <86270081+agunashe@users.noreply.github.com>
+Date: Fri, 16 Oct 2026 20:21:35 -0700
+Subject: [PATCH 1/4] fix(libhsakmt): wait on sync_point instead of num of
+ packets for merged AQL->PM4 submissions (#13593)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+## Motivation
+WSL: this fixes false timeout and GPU hangs on devices with no atomic
+support
+
+## Technical Details
+On WSL/WDDM devices without platform atomics, ComputeQueue::Process()
+waits for the GPU fence (*sync_addr) to reach
+cmdbuf_aql_frame_write_index (AQL packet count), but the fence only
+advances once per Submit() — not once per packet — so after any merged
+submission the wait can never succeed, causing a spurious 30s timeout
+and hipErrorIllegalAddress.
+
+## Issue Tracking
+JIRA ID: ROCM-33035
+
+## Test Plan
+All WSL tests should pass.
+hip-tests/samples/1_Utils/hipDispatchLatency should pass without hangs
+
+## Test Result
+hip-tests/samples/1_Utils/hipDispatchLatency should pass without hangs
+
+<!-- Briefly summarize test outcomes. -->
+
+## Submission Checklist
+
+- [x] Look over the contributing guidelines at
+https://github.com/ROCm/rocm-systems/blob/develop/CONTRIBUTING.md.
+
+(cherry picked from commit e24fb12722ba4b3cafca44b73ee00c05bdfc3dbb)
+(cherry picked from commit a93bbe4e0a8fc7c6bc3ecc484b4983ffebf9f540)
+---
+ projects/rocr-runtime/libhsakmt/src/dxg/wddm/queue.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/projects/rocr-runtime/libhsakmt/src/dxg/wddm/queue.cpp b/projects/rocr-runtime/libhsakmt/src/dxg/wddm/queue.cpp
+index 96b1254da4..6843fafa3d 100644
+--- a/projects/rocr-runtime/libhsakmt/src/dxg/wddm/queue.cpp
++++ b/projects/rocr-runtime/libhsakmt/src/dxg/wddm/queue.cpp
+@@ -1173,11 +1173,11 @@ hsa_status_t ComputeQueue::Process(void) {
+     if (!platform_atomic_support_ && signal_addr_) {
+       constexpr int kFaultTimeoutMs = 30000;
+       auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kFaultTimeoutMs);
+-      while (*sync_addr < cmdbuf_aql_frame_write_index) {
++      while (*sync_addr < sync_point) {
+         if (!dxg_runtime->disable_wait_timeout_ &&
+             std::chrono::steady_clock::now() >= deadline) {
+           pr_err("GPU fence timeout after %dms — possible device fault (sync_addr=%" PRIu64
+-                 " expected=%" PRIu64 ")\n", kFaultTimeoutMs, *sync_addr, cmdbuf_aql_frame_write_index);
++                 " expected=%" PRIu64 ")\n", kFaultTimeoutMs, *sync_addr, sync_point);
+           return static_cast<hsa_status_t>(HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION);
+         }
+         std::this_thread::sleep_for(std::chrono::milliseconds(50));
+-- 
+2.53.0
+

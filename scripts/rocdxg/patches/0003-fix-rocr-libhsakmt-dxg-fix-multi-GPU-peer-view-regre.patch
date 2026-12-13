@@ -1,0 +1,130 @@
+From 0d05c3346659a50a13aafa49d8937e356a32a709 Mon Sep 17 00:00:00 2001
+From: Flora Cui <flora.cui@amd.com>
+Date: Wed, 4 Nov 2026 11:09:09 +0800
+Subject: [PATCH 3/4] fix(rocr/libhsakmt/dxg): fix multi-GPU peer view
+ regressions (#14793)
+
+## Motivation
+
+Follow-up to #13442. After `default_node` started listing every GPU,
+some multi-GPU
+DXG paths that used to succeed now fail, and peer views have a few
+teardown and
+bookkeeping problems. Single-GPU behavior is unchanged.
+
+## Technical Details
+
+- `map_to_nodes` creates peer views only for system memory and user
+pointers.
+  VRAM  and imported resources stay mapped on the GPU that owns them, as
+  before #13442.
+- `hsaKmtMemoryVaUnmap` drops a peer view when the whole range is
+unmapped. A
+later `hsaKmtMemoryVaMap` builds a new view instead of returning early
+with
+"bo is mapped already", and freeing the memory no longer unmaps it
+twice.
+- `DropPeer` waits on the peer device's paging fence between the unmap
+and
+  `Evict()`, the same order `hsaKmtMemoryVaUnmap` uses.
+- `MapFromPeer` refuses imported resources, whose pages are not behind
+the
+owner's `cpu_addr`. It also clears `is_shared` and `is_locked` on the
+peer: the
+owner keeps the shared handle and the Lock2 pin, and the peer only wraps
+the
+  same pages.
+
+## Issue Tracking
+
+<!-- Include a GitHub Issue and/or JIRA ID. Do not post any full JIRA
+links here. -->
+<!-- GitHub issue: https://github.com/ROCm/rocm-systems/issues/1234 -->
+<!-- JIRA ID: EXAMPLECOMPONENT-1234 -->
+
+## Test Plan
+
+<!-- Explain any relevant testing done to verify this PR. -->
+
+## Test Result
+
+<!-- Briefly summarize test outcomes. -->
+
+## Submission Checklist
+
+- [ ] Look over the contributing guidelines at
+https://github.com/ROCm/rocm-systems/blob/develop/CONTRIBUTING.md.
+
+---------
+
+Signed-off-by: Flora Cui <flora.cui@amd.com>
+(cherry picked from commit a5c2bcbd96d49a2bce7f722e3e7f8921841c6b7e)
+(cherry picked from commit 1bb3b848b68e64983276237b2160006c0b79f6bd)
+---
+ projects/rocr-runtime/libhsakmt/src/dxg/memory.cpp  | 13 +++++++++++++
+ .../libhsakmt/src/dxg/wddm/gpu_memory.cpp           |  8 ++++++++
+ 2 files changed, 21 insertions(+)
+
+diff --git a/projects/rocr-runtime/libhsakmt/src/dxg/memory.cpp b/projects/rocr-runtime/libhsakmt/src/dxg/memory.cpp
+index 595c4013f5..a3d5494331 100644
+--- a/projects/rocr-runtime/libhsakmt/src/dxg/memory.cpp
++++ b/projects/rocr-runtime/libhsakmt/src/dxg/memory.cpp
+@@ -635,6 +635,14 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtExportDMABufHandle(void *MemoryAddress,
+ 
+ static HSAKMT_STATUS map_to_nodes(wsl::thunk::GpuMemory* mem, HSAuint64 count,
+                                   HSAuint32* nodes) {
++  // Peer views only support system and user memory; keep VRAM on its owner.
++  if (!mem->IsSystem() && !mem->IsUserMemory())
++    return HSAKMT_STATUS_SUCCESS;
++  wsl::thunk::GpuMemoryDescFlags flags;
++  flags.reserved = mem->Flags();
++  if (flags.is_imported_vram_vmem || flags.is_imported_vram_ipc)
++    return HSAKMT_STATUS_SUCCESS;
++
+   std::vector<wsl::thunk::GpuMemory*> added;
+ 
+   for (HSAuint64 i = 0; i < count; ++i) {
+@@ -1330,6 +1338,11 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryVaUnmap(HsaMemoryObjectHandle Handle,
+     view = gpu_mem->ViewOn(target, false, nullptr);
+     if (view == nullptr)
+       return HSAKMT_STATUS_SUCCESS;
++    // Drop the peer so a later VaMap rebuilds it instead of seeing a stale address.
++    if (view->Owner() && offset == 0 && addr == view->GpuAddress() && size >= view->ClientSize()) {
++      view->Owner()->DropPeer(view);
++      return HSAKMT_STATUS_SUCCESS;
++    }
+   }
+ 
+   auto code = view->UnmapGpuVirtualAddress(static_cast<gpusize>(addr), size, offset);
+diff --git a/projects/rocr-runtime/libhsakmt/src/dxg/wddm/gpu_memory.cpp b/projects/rocr-runtime/libhsakmt/src/dxg/wddm/gpu_memory.cpp
+index f22e93c9dc..868001c2ba 100644
+--- a/projects/rocr-runtime/libhsakmt/src/dxg/wddm/gpu_memory.cpp
++++ b/projects/rocr-runtime/libhsakmt/src/dxg/wddm/gpu_memory.cpp
+@@ -913,6 +913,8 @@ void GpuMemory::DropPeer(GpuMemory* peer) {
+   if (peer->IsPhysicalCreated()) {
+     if (peer->UnmapGpuVirtualAddress(peer->GpuAddress(), peer->Size()) != ErrorCode::Success)
+       pr_err("peer unmap failed\n");
++    else if (!peer->GetDevice()->WaitOnPagingFenceFromCpu())
++      pr_err("peer unmap fence wait failed\n");
+     peer->Evict();
+   }
+   delete peer;
+@@ -926,9 +928,15 @@ void GpuMemory::ReleasePeers() {
+ ErrorCode GpuMemory::MapFromPeer(GpuMemory* owner) {
+   if (owner->GetDevice() == device_ || (!owner->IsSystem() && !owner->IsUserMemory()))
+     return ErrorCode::UnSupported;
++  // An opened resource's pages are not behind the owner's cpu_addr.
++  if (owner->desc_.flags.is_imported_vram_vmem || owner->desc_.flags.is_imported_vram_ipc)
++    return ErrorCode::UnSupported;
+ 
+   owner_ = owner;
+   desc_ = owner->desc_;
++  // The owner holds the share and the Lock2 pin; the peer only wraps the same pages.
++  desc_.flags.is_shared = 0;
++  desc_.flags.is_locked = 0;
+   num_allocations_ = owner->NumChunks();
+   if (num_allocations_ > 1)
+     alloc_handles_ptr_ = new WinAllocationHandle[num_allocations_];
+-- 
+2.53.0
+

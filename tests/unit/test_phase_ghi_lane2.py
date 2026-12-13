@@ -128,7 +128,7 @@ class TestH2MFMATableSync:
         # Auto-generated banner
         assert "Auto-generated" in body
         # Toolchain pin
-        assert "ROCm target pin: 10.0" in body   # bumped 2026-09-15
+        assert "ROCm target pin: 10.2" in body   # bumped 2026-12-12
 
     def test_mfma_table_in_sync_with_python_source(self):
         """The on-disk `mfma_table.inc` must match what
@@ -260,7 +260,7 @@ class TestH78HipccCompileValidator:
 
     def test_validator_pins_hip_7_2_3(self):
         body = HIPCC_VALIDATOR.read_text()
-        assert "MIN_HIP_VERSION = (7, 15, 0)" in body
+        assert "MIN_HIP_VERSION = (7, 17, 0)" in body
 
     def test_validator_covers_amdgcn_instruction_probe_catalog(self):
         body = HIPCC_VALIDATOR.read_text()

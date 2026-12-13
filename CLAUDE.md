@@ -79,8 +79,11 @@ end-to-end compiler on the parts the fleet runs today.** **No NVIDIA or ROCm
 performance promotion has cleared its margin since 2026-08-30**, and one set of
 NVIDIA allocation/token-memref evidence was withdrawn (2026-09-09) because the
 harness recorded a different lowerer than it measured — profiler attribution on
-both WSL2 ROCm boxes is blocked (no `/dev/kfd`, `rocprofv3` returns no
-records). Everything else produces IR/artifacts until a hardware-gated proof row
+both WSL2 ROCm boxes was blocked (no `/dev/kfd`, `rocprofv3` returned no
+records); **since 2026-12-13 standalone `rocprofv3` trace, counters and ATT
+work on both under ROCm 10.2 with the patched librocdxg**
+(`ROCM_10_2_WSL2_ROOT_CAUSE.md` §11.4), but no Tessera row records profiler
+counters yet. Everything else produces IR/artifacts until a hardware-gated proof row
 says otherwise — read `docs/audit/generated/runtime_execution_matrix.md` for
 what is actually proven, never counts copied into prose (Decision #26). See
 [`docs/audit/backend/BACKEND_AUDIT.md`](docs/audit/backend/BACKEND_AUDIT.md).
@@ -705,9 +708,12 @@ specifically — they are irreversible, or they make a claim someone else acts o
   recorder still defaults `TESSERA_ROCM_CHIP=gfx1151` — pass
   `TESSERA_ROCM_CHIP=gfx1201` explicitly on Tajasarus or you will run a
   gfx1151 image and label it gfx1201. gfx1201 device tests skip unless
-  `TESSERA_GFX1201_DEVICE_PROOF=1`. Neither WSL2 ROCm box exposes `/dev/kfd`,
-  so `rocprofv3` returns no dispatch/counter records there — absent counters
-  classify as `unverified`, never as a measurement.
+  `TESSERA_GFX1201_DEVICE_PROOF=1`. Neither WSL2 ROCm box exposes `/dev/kfd`.
+  Under ROCm 10.0, `rocprofv3` returned no dispatch or counter records there.
+  Since 2026-12-13, under 10.2 with the patched librocdxg, it records traces,
+  counters and ATT, but only if it loads that librocdxg
+  (`ROCM_10_2_WSL2_ROOT_CAUSE.md` §11.4). Absent counters still classify as
+  `unverified`, never as a measurement.
 
   This is a claim-integrity rule, not a convenience one, because of *how* it
   fails. A device test on a host without that device does not usually error —
@@ -914,8 +920,14 @@ project-local `.venv` — then `source .venv/bin/activate` and
 `/usr/lib/llvm-23/lib/cmake/{llvm,mlir}` (measured 23.1.0, `--assertion-mode`
 **OFF**); put `/usr/lib/llvm-23/bin` on `PATH` for `FileCheck` before running
 lit. ROCm is now the **ROCm 10 series** (`hipcc --version` reports HIP
-**7.17**, ROCm 10.2 since 2026-12-12); `/opt/rocm` and `/opt/rocm/core` both exist and either works as
-`CMAKE_PREFIX_PATH` —
+**7.17**, ROCm 10.2 since 2026-12-12). **Stock 10.2 does not run kernels under
+WSL2 on either AMD box** — its librocdxg is broken
+(`docs/audit/backend/rocm/ROCM_10_2_WSL2_ROOT_CAUSE.md`). The fleet runs
+`ROCM_PATH=~/rocdxg-up/root102fix`, a symlink copy of `/opt/rocm/core-10.2` with
+a source-built librocdxg, built by `scripts/rocdxg/build_librocdxg_wsl.sh` and
+set in `~/.config/tessera/env.sh`; an unset `ROCM_PATH` resolves to the broken
+stock root. `/opt/rocm` and `/opt/rocm/core` work as
+`CMAKE_PREFIX_PATH` for building —
 `-DTESSERA_ENABLE_HIP=ON -DTESSERA_BUILD_ROCM_BACKEND=ON
 -DCMAKE_PREFIX_PATH=/opt/rocm`.
 
@@ -956,7 +968,8 @@ the current fleet and stays capability-gated.
 a second x86 AVX-512 proof host beside Princess-Luna; recorded by the owner
 2026-09-16), 32 GB DDR5-6000, 2 TB NVMe**, Radeon **RX 9070 XT 16 GB (gfx1201)**,
 Ubuntu 26.04.1 LTS under WSL2, **ROCm 10.2 / HIP 7.17** at
-`/opt/rocm/core-10.2`, **assertions-enabled LLVM/MLIR 23.1.1**; also builds
+`/opt/rocm/core-10.2`, run through the patched-librocdxg root
+`~/rocdxg-up/root102fix` (see Princess-Luna above), **assertions-enabled LLVM/MLIR 23.1.1**; also builds
 the x86 Target backend. `libffi-dev` is installed (2026-12-12), so `build/` builds `libtessera_jit`
 (the MLIR CPU JIT lane); `build-assertions/` still cannot, because the
 assertions LLVM prefix ships no `libMLIRExecutionEngine.a`. Commissioned 2026-09-13
@@ -964,7 +977,13 @@ assertions LLVM prefix ships no `libMLIRExecutionEngine.a`. Commissioned 2026-09
 under `benchmarks/baselines/gfx1201_*`). Reached as
 `ssh angstorms@192.168.1.166` (default port 22; mDNS name `tajasarus.local`).
 `source ~/.config/tessera/env.sh`
-and `scripts/_rocm_env.sh` before pytest; `TESSERA_ROCM_CHIP=gfx1201`. Its
+and `scripts/_rocm_env.sh` before pytest; `TESSERA_ROCM_CHIP=gfx1201`. Under
+ROCm 10.2 the gfx1036 iGPU is visible as HIP device 0, so `env.sh` also sets
+`HIP_VISIBLE_DEVICES=1`, `HCC_AMDGPU_TARGET=gfx1201` (hipcc would otherwise
+compile for the iGPU) and `TESSERA_MLIR_OPT` (`_rocm_env.sh` puts ROCm's
+AMD LLVM 24 `mlir-opt` first on `PATH`, and it cannot parse 23.1.1 output).
+`rocprofv3` needs both GPUs visible: unset `HIP_VISIBLE_DEVICES` and profile
+device 1. Its
 `build/` configures `TESSERA_BUILD_X86_BACKEND=ON` (since 2026-09-17; before
 that only `build-assertions/` built the x86 backend, and `x86_native` looks in
 `build/`, so its Zen 5 lanes reported a missing shared image). A third tree,

@@ -106,7 +106,10 @@ source scripts/_rocm_env.sh
 
 Then configure + build the compiler with the ROCm Target IR backend (ROCm
 **10.2** at `/opt/rocm/core`; kernel execution needs the GPU visible in WSL as
-`/dev/dxg` — the build itself needs no GPU). `scripts/_rocm_env.sh` must be
+`/dev/dxg` — the build itself needs no GPU). Under WSL2, stock ROCm 10.2 builds
+but cannot run kernels on the fleet's AMD boxes: run with
+`ROCM_PATH` set to the root that `scripts/rocdxg/build_librocdxg_wsl.sh` makes
+(see `docs/audit/backend/rocm/ROCM_10_2_WSL2_ROOT_CAUSE.md` §11). `scripts/_rocm_env.sh` must be
 sourced before any device pytest: a bare shell has no `ld.lld` for hsaco
 serialization and binds `libamdhip64` against the wrong ROCm.
 

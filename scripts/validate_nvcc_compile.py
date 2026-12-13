@@ -27,7 +27,7 @@ import tempfile
 from pathlib import Path
 
 # Minimum nvcc version the validator accepts (matches the Python pin).
-MIN_NVCC_VERSION = (13, 4, 0)  # CUDA 13.4 pin (measured nvcc 13.4.59 on The-Super-Bear, 2026-09-15)
+MIN_NVCC_VERSION = (13, 5, 0)  # CUDA 13.5 pin (measured nvcc 13.5.79 on The-Super-Bear, 2026-12-13)
 
 
 # Explicit CUDA-toolchain probe catalog. Each PTX pattern maps to a minimal

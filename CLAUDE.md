@@ -981,7 +981,7 @@ and `scripts/_rocm_env.sh` before pytest; `TESSERA_ROCM_CHIP=gfx1201`. Under
 ROCm 10.2 the gfx1036 iGPU is visible as HIP device 0, so `env.sh` also sets
 `HIP_VISIBLE_DEVICES=1`, `HCC_AMDGPU_TARGET=gfx1201` (hipcc would otherwise
 compile for the iGPU) and `TESSERA_MLIR_OPT` (`_rocm_env.sh` puts ROCm's
-AMD LLVM 24 `mlir-opt` first on `PATH`, and it cannot parse 23.1.1 output).
+bundled AMD `mlir-opt` (24.0.0git) first on `PATH`, and it cannot parse 23.1.1 output).
 `rocprofv3` needs both GPUs visible: unset `HIP_VISIBLE_DEVICES` and profile
 device 1. Its
 `build/` configures `TESSERA_BUILD_X86_BACKEND=ON` (since 2026-09-17; before

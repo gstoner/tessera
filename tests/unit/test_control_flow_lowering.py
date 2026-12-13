@@ -53,7 +53,7 @@ def test_dynamic_if_lowers_structurally_with_named_diagnostic():
     # Annotated: decoration lowers a declared signature through the AST
     # frontend (an unannotated one raises JIT_UNSPECIALIZED_SIGNATURE pre-call).
     @ts.jit
-    def dynamic_branch(x: ts.Tensor["N"]):
+    def dynamic_branch(x: ts.Tensor["N", "fp32"]):
         if x.sum() > 0:
             return ts.ops.relu(x)
         return x

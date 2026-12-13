@@ -52,7 +52,7 @@ def test_dynamic_if_diagnostic_is_control_flow_info_not_unsupported_op_warning(t
         import tessera
 
         @tessera.jit
-        def f(x: tessera.Tensor["N"]):
+        def f(x: tessera.Tensor["N", "fp32"]):
             if x.sum() > 0:
                 return tessera.ops.relu(x)
             return x
@@ -74,7 +74,7 @@ def test_control_flow_diagnostic_names_the_specific_op(tmp_path):
         import tessera
 
         @tessera.jit
-        def f(x: tessera.Tensor["N"]):
+        def f(x: tessera.Tensor["N", "fp32"]):
             if x.sum() > 0:
                 return tessera.ops.relu(x)
             return x
@@ -93,7 +93,7 @@ def test_while_loop_diagnostic_is_control_flow(tmp_path):
         import tessera
 
         @tessera.jit
-        def f(x: tessera.Tensor["N"]):
+        def f(x: tessera.Tensor["N", "fp32"]):
             while x.sum() > 0:
                 y = x
             return y
@@ -116,7 +116,7 @@ def test_dynamic_for_diagnostic_is_control_flow(tmp_path):
         import tessera
 
         @tessera.jit
-        def f(xs: tessera.Tensor["N", "D"]):
+        def f(xs: tessera.Tensor["N", "D", "fp32"]):
             for x in xs:
                 y = x
             return y

@@ -39,7 +39,7 @@ from tessera.compiler.canonical_compile import CompileResult
 # signature; an unannotated one has none before a call
 # (JIT_UNSPECIALIZED_SIGNATURE).
 @tessera.jit
-def _cpu_eager_demo(a: tessera.Tensor["M", "K"], b: tessera.Tensor["K", "N"]):  # noqa: D401 — fixture for tests
+def _cpu_eager_demo(a: tessera.Tensor["M", "K", "fp32"], b: tessera.Tensor["K", "N", "fp32"]):  # noqa: D401 — fixture for tests
     return a @ b
 
 
@@ -83,7 +83,7 @@ def test_jit_target_nvidia_surfaces_toolchain_gate_at_decoration_time(tmp_path):
         textwrap.dedent("""
         import tessera
         @tessera.jit(target="nvidia_sm90")
-        def f(a: tessera.Tensor["M", "K"], b: tessera.Tensor["K", "N"]):
+        def f(a: tessera.Tensor["M", "K", "fp32"], b: tessera.Tensor["K", "N", "fp32"]):
             return a @ b
     """).strip()
         + "\n"
@@ -147,7 +147,7 @@ def test_generic_rocm_cache_tracks_resolved_architecture(monkeypatch, storage, a
     public = tessera.from_text(
         # Annotated so the probe's pre-call module read is a declared
         # signature (JIT_UNSPECIALIZED_SIGNATURE otherwise).
-        'def product(a: tessera.Tensor["M", "K"], b: tessera.Tensor["K", "N"]):\n    return tessera.ops.matmul(a, b, output_dtype="fp32")\n',
+        'def product(a: tessera.Tensor["M", "K", "fp32"], b: tessera.Tensor["K", "N", "fp32"]):\n    return tessera.ops.matmul(a, b, output_dtype="fp32")\n',
         target="rocm",
     )
     selected = {"arch": architectures[0]}

@@ -109,7 +109,7 @@ class TestDeepCopySemantics:
 class TestJitIntegration:
     def test_repeated_decoration_hits_cache(self) -> None:
         source = """
-            def f(x: tessera.Tensor["N"], y: tessera.Tensor["N"]):
+            def f(x: tessera.Tensor["N", "fp32"], y: tessera.Tensor["N", "fp32"]):
                 return tessera.ops.add(x, y)
         """
         # First decoration — miss + store. ``graph_ir`` is read because the
@@ -129,8 +129,8 @@ class TestJitIntegration:
         assert stats_after_second["size"] == stats_after_first["size"]
 
     def test_different_function_does_not_hit(self) -> None:
-        source_a = 'def f(x: tessera.Tensor["N"]): return tessera.ops.relu(x)'
-        source_b = 'def f(x: tessera.Tensor["N"]): return tessera.ops.gelu(x)'
+        source_a = 'def f(x: tessera.Tensor["N", "fp32"]): return tessera.ops.relu(x)'
+        source_b = 'def f(x: tessera.Tensor["N", "fp32"]): return tessera.ops.gelu(x)'
         _ = tessera.from_text(source_a).graph_ir
         _ = tessera.from_text(source_b).graph_ir
         stats = graph_ir_cache_stats()
@@ -170,7 +170,7 @@ def test_jit_cache_distinguishes_resolved_argument_annotations():
             return ts.ops.relu(x)
         # This module postpones annotations, so a closure ``n`` written in
         # the signature would stay an unresolved string; attach the object.
-        f.__annotations__ = {"x": ts.Tensor[n]}
+        f.__annotations__ = {"x": ts.Tensor[n, "fp32"]}
         return ts.jit(f)
 
     clear_graph_ir_cache()

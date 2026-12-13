@@ -175,7 +175,7 @@ class TestEnergyJitException:
 class TestExplainLaneSurface:
     def test_jit_explain_diagnostics_carry_lane(self) -> None:
         @tessera.jit
-        def f(x: tessera.Tensor["B"], y: tessera.Tensor["B"]):
+        def f(x: tessera.Tensor["B", "fp32"], y: tessera.Tensor["B", "fp32"]):
             return tessera.ops.add(x, y)
 
         ex = f.explain()
@@ -192,7 +192,7 @@ class TestExplainLaneSurface:
 
     def test_explain_as_dict_includes_position_and_lane(self) -> None:
         @tessera.jit
-        def f(x: tessera.Tensor["B"], y: tessera.Tensor["B"]):
+        def f(x: tessera.Tensor["B", "fp32"], y: tessera.Tensor["B", "fp32"]):
             return tessera.ops.add(x, y)
 
         d = f.explain().as_dict()

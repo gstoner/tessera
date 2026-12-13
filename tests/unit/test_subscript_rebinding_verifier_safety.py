@@ -52,7 +52,7 @@ def test_single_subscript_write_decorates_clean(tmp_path):
         import tessera
 
         @tessera.jit
-        def f(a: tessera.Tensor["M", "N"], b: tessera.Tensor["M", "N"]):
+        def f(a: tessera.Tensor["M", "N", "fp32"], b: tessera.Tensor["M", "N", "fp32"]):
             a[:] = tessera.ops.relu(b)
             return a
     """).strip() + "\n"
@@ -71,7 +71,7 @@ def test_repeated_subscript_write_to_same_target_decorates_clean(tmp_path):
         import tessera
 
         @tessera.jit
-        def f(a: tessera.Tensor["M", "N"], b: tessera.Tensor["M", "N"], c: tessera.Tensor["M", "N"]):
+        def f(a: tessera.Tensor["M", "N", "fp32"], b: tessera.Tensor["M", "N", "fp32"], c: tessera.Tensor["M", "N", "fp32"]):
             a[:] = tessera.ops.relu(b)
             a[:] = tessera.ops.relu(c)
             return a
@@ -91,7 +91,7 @@ def test_scalar_then_subscript_rebind_decorates_clean(tmp_path):
         import tessera
 
         @tessera.jit
-        def f(a: tessera.Tensor["M", "N"], b: tessera.Tensor["M", "N"]):
+        def f(a: tessera.Tensor["M", "N", "fp32"], b: tessera.Tensor["M", "N", "fp32"]):
             a = tessera.ops.relu(a)
             a[:] = tessera.ops.relu(b)
             return a
@@ -115,7 +115,7 @@ def test_subscript_write_followed_by_read_does_not_crash(tmp_path):
         import tessera
 
         @tessera.jit
-        def f(a: tessera.Tensor["M", "N"], b: tessera.Tensor["M", "N"]):
+        def f(a: tessera.Tensor["M", "N", "fp32"], b: tessera.Tensor["M", "N", "fp32"]):
             a[:] = tessera.ops.relu(b)
             c = a + b
             return c
@@ -135,7 +135,7 @@ def test_subscript_aug_assign_still_unsupported(tmp_path):
         import tessera
 
         @tessera.jit
-        def f(a: tessera.Tensor["M", "N"], b: tessera.Tensor["M", "N"]):
+        def f(a: tessera.Tensor["M", "N", "fp32"], b: tessera.Tensor["M", "N", "fp32"]):
             a[:] += b
             return a
     """).strip() + "\n"

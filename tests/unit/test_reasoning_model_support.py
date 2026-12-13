@@ -164,11 +164,11 @@ def test_graph_ir_recognizes_promoted_wrapper_names():
     # unannotated program's pre-call ir_text()).
     @ts.jit
     def wrappers(
-        q: ts.Tensor["B", "Hq", "S", "D"],
-        k: ts.Tensor["B", "Hkv", "S", "D"],
-        v: ts.Tensor["B", "Hkv", "S", "D"],
-        x: ts.Tensor["B", "Hq", "S", "D"],
-        theta: ts.Tensor["D"],
+        q: ts.Tensor["B", "Hq", "S", "D", "fp32"],
+        k: ts.Tensor["B", "Hkv", "S", "D", "fp32"],
+        v: ts.Tensor["B", "Hkv", "S", "D", "fp32"],
+        x: ts.Tensor["B", "Hq", "S", "D", "fp32"],
+        theta: ts.Tensor["D", "fp32"],
     ):
         a = ts.ops.gqa_attention(q, k, v, num_query_heads=2, num_kv_heads=1)
         b = ts.ops.ntk_rope(x, theta, scale=2.0)

@@ -21,9 +21,9 @@ class TestAnchoring:
     def test_flash_attn_jit_accepted_sm90(self):
         @tessera.jit(target=GPUTargetProfile(isa=ISA.SM_90, warps_per_cta=4))
         def flash_attn_fwd(
-            Q: tessera.Tensor["B", "H", "S", "D"],
-            K: tessera.Tensor["B", "H", "S", "D"],
-            V: tessera.Tensor["B", "H", "S", "D"],
+            Q: tessera.Tensor["B", "H", "S", "D", "fp32"],
+            K: tessera.Tensor["B", "H", "S", "D", "fp32"],
+            V: tessera.Tensor["B", "H", "S", "D", "fp32"],
         ) -> tessera.Tensor["B", "H", "S", "D"]:
             tessera.require(tessera.constraint.Divisible("D", 64))
             return tessera.ops.flash_attn(Q, K, V, causal=True)
@@ -36,7 +36,7 @@ class TestAnchoring:
         target = GPUTargetProfile(isa=ISA.SM_90)
 
         @tessera.jit(target=target)
-        def fn(Q: tessera.Tensor["B", "D"]):
+        def fn(Q: tessera.Tensor["B", "D", "fp32"]):
             return tessera.ops.flash_attn(Q, Q, Q)
 
         assert fn.target is target
@@ -44,7 +44,7 @@ class TestAnchoring:
 
     def test_non_gpu_jit_has_no_target(self):
         @tessera.jit
-        def fn(A: tessera.Tensor["M", "K"], B: tessera.Tensor["K", "N"]):
+        def fn(A: tessera.Tensor["M", "K", "fp32"], B: tessera.Tensor["K", "N", "fp32"]):
             return tessera.ops.gemm(A, B)
 
         assert fn.target is None
@@ -57,8 +57,8 @@ class TestGraphIRContent:
 
     def test_flash_attn_op_in_ir(self):
         @tessera.jit(target=GPUTargetProfile(isa=ISA.SM_90))
-        def attn(Q: tessera.Tensor["B", "S", "D"], K: tessera.Tensor["B", "S", "D"],
-                 V: tessera.Tensor["B", "S", "D"]):
+        def attn(Q: tessera.Tensor["B", "S", "D", "fp32"], K: tessera.Tensor["B", "S", "D", "fp32"],
+                 V: tessera.Tensor["B", "S", "D", "fp32"]):
             return tessera.ops.flash_attn(Q, K, V)
 
         ir = attn.graph_ir.to_mlir()
@@ -66,9 +66,9 @@ class TestGraphIRContent:
 
     def test_causal_flash_attn_in_ir(self):
         @tessera.jit(target=GPUTargetProfile(isa=ISA.SM_90))
-        def causal_attn(Q: tessera.Tensor["B", "S", "D"],
-                        K: tessera.Tensor["B", "S", "D"],
-                        V: tessera.Tensor["B", "S", "D"]):
+        def causal_attn(Q: tessera.Tensor["B", "S", "D", "fp32"],
+                        K: tessera.Tensor["B", "S", "D", "fp32"],
+                        V: tessera.Tensor["B", "S", "D", "fp32"]):
             return tessera.ops.flash_attn(Q, K, V, causal=True)
 
         ir = causal_attn.graph_ir.to_mlir()
@@ -77,9 +77,9 @@ class TestGraphIRContent:
 
     def test_tessera_target_attr_in_module(self):
         @tessera.jit(target=GPUTargetProfile(isa=ISA.SM_90))
-        def fn(Q: tessera.Tensor["B", "S", "D"],
-               K: tessera.Tensor["B", "S", "D"],
-               V: tessera.Tensor["B", "S", "D"]):
+        def fn(Q: tessera.Tensor["B", "S", "D", "fp32"],
+               K: tessera.Tensor["B", "S", "D", "fp32"],
+               V: tessera.Tensor["B", "S", "D", "fp32"]):
             return tessera.ops.flash_attn(Q, K, V)
 
         ir = fn.graph_ir.to_mlir()
@@ -88,9 +88,9 @@ class TestGraphIRContent:
 
     def test_module_version_still_present(self):
         @tessera.jit(target=GPUTargetProfile(isa=ISA.SM_90))
-        def fn(Q: tessera.Tensor["B", "S", "D"],
-               K: tessera.Tensor["B", "S", "D"],
-               V: tessera.Tensor["B", "S", "D"]):
+        def fn(Q: tessera.Tensor["B", "S", "D", "fp32"],
+               K: tessera.Tensor["B", "S", "D", "fp32"],
+               V: tessera.Tensor["B", "S", "D", "fp32"]):
             return tessera.ops.flash_attn(Q, K, V)
 
         ir = fn.graph_ir.to_mlir()
@@ -105,9 +105,9 @@ class TestAttnConfig:
         from tessera.compiler.attn_lower import SM90_DEFAULT
 
         @tessera.jit(target=GPUTargetProfile(isa=ISA.SM_90))
-        def fn(Q: tessera.Tensor["B", "S", "D"],
-               K: tessera.Tensor["B", "S", "D"],
-               V: tessera.Tensor["B", "S", "D"]):
+        def fn(Q: tessera.Tensor["B", "S", "D", "fp32"],
+               K: tessera.Tensor["B", "S", "D", "fp32"],
+               V: tessera.Tensor["B", "S", "D", "fp32"]):
             return tessera.ops.flash_attn(Q, K, V)
 
         assert fn.attn_config is not None
@@ -116,7 +116,7 @@ class TestAttnConfig:
 
     def test_sm80_gets_no_default_attn_config(self):
         @tessera.jit(target=GPUTargetProfile(isa=ISA.SM_80))
-        def fn(A: tessera.Tensor["M", "K"], B: tessera.Tensor["K", "N"]):
+        def fn(A: tessera.Tensor["M", "K", "fp32"], B: tessera.Tensor["K", "N", "fp32"]):
             return tessera.ops.gemm(A, B)
 
         # SM_80 does not support WGMMA, so SM90_DEFAULT is not auto-applied.
@@ -131,9 +131,9 @@ class TestAttnConfig:
             target=GPUTargetProfile(isa=ISA.SM_90),
             attn_config=cfg,
         )
-        def fn(Q: tessera.Tensor["B", "S", "D"],
-               K: tessera.Tensor["B", "S", "D"],
-               V: tessera.Tensor["B", "S", "D"]):
+        def fn(Q: tessera.Tensor["B", "S", "D", "fp32"],
+               K: tessera.Tensor["B", "S", "D", "fp32"],
+               V: tessera.Tensor["B", "S", "D", "fp32"]):
             return tessera.ops.flash_attn(Q, K, V, causal=True)
 
         assert fn.attn_config.tile_q == 128

@@ -102,7 +102,7 @@ def test_non_executable_runtime_artifact_keeps_structured_status():
     # (JIT_UNSPECIALIZED_SIGNATURE), and specialize() refuses an identity body
     # the tracer cannot type.
     @tessera.jit
-    def unsupported(x: tessera.Tensor[2]):
+    def unsupported(x: tessera.Tensor[2, "fp32"]):
         return x
 
     x = np.ones(2, dtype=np.float32)

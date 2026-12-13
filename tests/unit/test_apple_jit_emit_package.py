@@ -27,44 +27,44 @@ from tessera.apple_mlpkg import (
 
 # Module-level so @jit can inspect source (file-based).
 @tessera.jit(target="apple_gpu")
-def _mm(A: Tensor[8, 6], B: Tensor[6, 5]) -> Tensor[8, 5]:
+def _mm(A: Tensor[8, 6, "fp32"], B: Tensor[6, 5, "fp32"]) -> Tensor[8, 5]:
     return tessera.ops.matmul(A, B)
 
 
 @tessera.jit(target="apple_gpu")
-def _silu(X: Tensor[4, 8]) -> Tensor[4, 8]:
+def _silu(X: Tensor[4, 8, "fp32"]) -> Tensor[4, 8]:
     return tessera.ops.silu(X)
 
 
 @tessera.jit(target="apple_gpu")
-def _attn_scores(A: Tensor[4, 6], B: Tensor[6, 5]) -> Tensor[4, 5]:
+def _attn_scores(A: Tensor[4, 6, "fp32"], B: Tensor[6, 5, "fp32"]) -> Tensor[4, 5]:
     return tessera.ops.softmax(tessera.ops.matmul(A, B))
 
 
 @tessera.jit(target="apple_cpu")
-def _mm_cpu(A: Tensor[8, 6], B: Tensor[6, 5]) -> Tensor[8, 5]:
+def _mm_cpu(A: Tensor[8, 6, "fp32"], B: Tensor[6, 5, "fp32"]) -> Tensor[8, 5]:
     return tessera.ops.matmul(A, B)
 
 
 # PK8e — dispatch_via_package: execution routes through the authored package.
 @tessera.jit(target="apple_gpu", dispatch_via_package=True)
-def _mm_pkg(A: Tensor[8, 6], B: Tensor[6, 5]) -> Tensor[8, 5]:
+def _mm_pkg(A: Tensor[8, 6, "fp32"], B: Tensor[6, 5, "fp32"]) -> Tensor[8, 5]:
     return tessera.ops.matmul(A, B)
 
 
 @tessera.jit(target="apple_gpu", dispatch_via_package=True)
-def _attn_pkg(A: Tensor[4, 6], B: Tensor[6, 5]) -> Tensor[4, 5]:
+def _attn_pkg(A: Tensor[4, 6, "fp32"], B: Tensor[6, 5, "fp32"]) -> Tensor[4, 5]:
     return tessera.ops.softmax(tessera.ops.matmul(A, B))
 
 
 # PK8g — "auto": route only fused chains through the package, single ops live.
 @tessera.jit(target="apple_gpu", dispatch_via_package="auto")
-def _mm_auto(A: Tensor[8, 6], B: Tensor[6, 5]) -> Tensor[8, 5]:
+def _mm_auto(A: Tensor[8, 6, "fp32"], B: Tensor[6, 5, "fp32"]) -> Tensor[8, 5]:
     return tessera.ops.matmul(A, B)
 
 
 @tessera.jit(target="apple_gpu", dispatch_via_package="auto")
-def _attn_auto(A: Tensor[4, 6], B: Tensor[6, 5]) -> Tensor[4, 5]:
+def _attn_auto(A: Tensor[4, 6, "fp32"], B: Tensor[6, 5, "fp32"]) -> Tensor[4, 5]:
     return tessera.ops.softmax(tessera.ops.matmul(A, B))
 
 
@@ -95,9 +95,9 @@ def test_jit_non_apple_gpu_target_has_no_recognized_package():
     assert _mm_cpu.recognized_package is None
 
 
-_SYM_MK = Tensor["M", "K"]
-_SYM_KN = Tensor["K", "N"]
-_SYM_MN = Tensor["M", "N"]
+_SYM_MK = Tensor["M", "K", "fp32"]
+_SYM_KN = Tensor["K", "N", "fp32"]
+_SYM_MN = Tensor["M", "N", "fp32"]
 
 
 def test_emit_package_without_examples_symbolic_returns_none():
@@ -107,8 +107,8 @@ def test_emit_package_without_examples_symbolic_returns_none():
     labels aren't seen as forward refs by the linter.) The names are module
     globals, not test locals: under ``from __future__ import annotations`` a
     local alias leaves an unresolvable annotation that types nothing, and an
-    undeclared signature has no compiled form before a call
-    (JIT_UNSPECIALIZED_SIGNATURE)."""
+    undeclared signature -- or one without a dtype -- has no compiled form
+    before a call (JIT_UNSPECIALIZED_SIGNATURE)."""
 
     @tessera.jit(target="apple_gpu")
     def _sym(A: _SYM_MK, B: _SYM_KN) -> _SYM_MN:
@@ -218,7 +218,7 @@ def test_jit_emit_package_flag_auto_emits_at_compile():
     _require_packaged_ml()
 
     @tessera.jit(target="apple_gpu", emit_package=True)
-    def _auto(A: Tensor[8, 6], B: Tensor[6, 5]) -> Tensor[8, 5]:
+    def _auto(A: Tensor[8, 6, "fp32"], B: Tensor[6, 5, "fp32"]) -> Tensor[8, 5]:
         return tessera.ops.matmul(A, B)
 
     assert _auto._emitted_package_path is not None
@@ -235,7 +235,7 @@ def test_jit_emit_package_flag_to_explicit_path(tmp_path):
     target = tmp_path / "explicit.mtlpackage"
 
     @tessera.jit(target="apple_gpu", emit_package=str(target))
-    def _autop(A: Tensor[4, 6], B: Tensor[6, 5]) -> Tensor[4, 5]:
+    def _autop(A: Tensor[4, 6, "fp32"], B: Tensor[6, 5, "fp32"]) -> Tensor[4, 5]:
         return tessera.ops.softmax(tessera.ops.matmul(A, B))
 
     assert _autop._emitted_package_path == str(target)
@@ -247,7 +247,7 @@ def test_jit_emit_package_flag_rejects_non_apple_gpu():
     from tessera.compiler.jit import TesseraJitError
     with pytest.raises(TesseraJitError):
         @tessera.jit(target="apple_cpu", emit_package=True)
-        def _bad(A: Tensor[8, 6], B: Tensor[6, 5]) -> Tensor[8, 5]:
+        def _bad(A: Tensor[8, 6, "fp32"], B: Tensor[6, 5, "fp32"]) -> Tensor[8, 5]:
             return tessera.ops.matmul(A, B)
 
 
@@ -279,7 +279,7 @@ def test_dispatch_via_package_rejects_non_apple_gpu():
     from tessera.compiler.jit import TesseraJitError
     with pytest.raises(TesseraJitError):
         @tessera.jit(target="apple_cpu", dispatch_via_package=True)
-        def _bad(A: Tensor[8, 6], B: Tensor[6, 5]) -> Tensor[8, 5]:
+        def _bad(A: Tensor[8, 6, "fp32"], B: Tensor[6, 5, "fp32"]) -> Tensor[8, 5]:
             return tessera.ops.matmul(A, B)
 
 

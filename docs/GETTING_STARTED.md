@@ -148,10 +148,12 @@ import tessera
 import numpy as np
 
 @tessera.jit
-def add_one(x: tessera.Tensor["B", "D"]):
+def add_one(x: tessera.Tensor["B", "D", "fp32"]):
     return tessera.ops.gelu(x)
 
-# Inspect the emitted Graph IR
+# Inspect the emitted Graph IR. Reading it before a call needs a rank and a
+# dtype on every tensor parameter; without them, call the function first or
+# use add_one.specialize(example_x).
 print(add_one.graph_ir.to_mlir())
 ```
 

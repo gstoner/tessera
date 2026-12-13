@@ -439,7 +439,10 @@ are not yet covered by this refusal.
 
 #### 2.1.2 An undeclared signature compiles per call
 
-A parameter with no annotation has no type until a call supplies one. Reading
+A parameter with no annotation has no type until a call supplies one, and so
+has a parameter whose tensor annotation gives no rank or no dtype
+(`ts.Tensor["B", "D"]`, a bare `ts.Tensor`, a bare `ts.f32`, or a
+`"tensor<*xf32>"` string): the trace needs both. Reading
 the compiled form of such a program outside a call raises `TesseraJitError`
 with `JIT_UNSPECIALIZED_SIGNATURE`. This covers `graph_ir`, `compile_bundle`,
 `cpu_plan`, `compile_result`, `lowering_diagnostics`, `runtime_artifact()`,
@@ -449,10 +452,11 @@ unannotated argument as an opaque tensor, and no call executes that module once
 the tracer specializes the program (E2E-REAL-6F). The message names the
 parameters. There are three ways to get a compiled form:
 
-* Annotate every parameter. Any annotation declares it: a tensor annotation
-  (`ts.Tensor["B", "D"]`, `ts.fp32["M", "K"]`), or the type of a non-tensor
-  argument such as `KVCacheHandle` or `int`. A declared signature compiles at
-  decoration as before.
+* Annotate every parameter. A tensor annotation declares it when it gives a
+  rank and a dtype (`ts.f32["M", "K"]`, `ts.bf16[16, 32]`,
+  `"tensor<4x?xf32>"`); a layout on a fully typed tensor does not undeclare
+  it. Any non-tensor annotation declares it too, such as `KVCacheHandle` or
+  `int`. A declared signature compiles at decoration as before.
 * Call the function. A read after a call that the tracer specialized returns
   that specialization.
 * Ask for one signature: `fn.specialize(*example_args, **kwargs)` traces the

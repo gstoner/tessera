@@ -16,7 +16,11 @@ import pytest
 import tessera as ts
 from tessera.compiler.diagnostic_codes import code_lookup as lookup
 from tessera.compiler.diagnostics import JitDiagnosticCode
-from tessera.compiler.jit import TesseraJitError, _undeclared_parameters
+from tessera.compiler.jit import (
+    TesseraJitError,
+    _undeclared_parameter_reasons,
+    _undeclared_parameters,
+)
 
 CODE = JitDiagnosticCode.UNSPECIALIZED_SIGNATURE.value
 
@@ -25,7 +29,7 @@ def _mm_relu(x, y):
     return ts.ops.relu(ts.ops.matmul(x, y))
 
 
-def _mm_relu_declared(x: ts.Tensor["M", "K"], y: ts.Tensor["K", "N"]):
+def _mm_relu_declared(x: ts.f32["M", "K"], y: ts.f32["K", "N"]):
     return ts.ops.relu(ts.ops.matmul(x, y))
 
 
@@ -59,7 +63,7 @@ def test_a_pre_call_read_of_an_undeclared_signature_refuses(read):
     with pytest.raises(TesseraJitError, match=CODE) as info:
         read(fn)
     # The message names the parameters and the remedies.
-    assert "'x', 'y'" in str(info.value)
+    assert "'x' (no annotation), 'y' (no annotation)" in str(info.value)
     assert "specialize" in str(info.value)
     # A refusal is not the emission's error: the program still runs.
     a, b = _inputs()
@@ -72,12 +76,60 @@ def test_a_declared_signature_reads_before_a_call():
     assert fn.compile_bundle is not None
 
 
-def test_any_annotation_declares_a_parameter():
-    def mixed(cache: object, start: int, x):
+def test_a_non_tensor_annotation_declares_a_parameter():
+    def mixed(cache: object, start: int, scale: float,
+              handle: "!tessera.kv_cache", x):
         return x
 
     assert _undeclared_parameters(mixed) == ("x",)
     assert _undeclared_parameters(_mm_relu_declared) == ()
+
+
+def _rank_or_dtype_less(a: ts.Tensor["M", "K"], b: ts.Tensor, c: ts.f32,
+                        d: "tensor<*xf32>", e: ts.f32["M", "K"],
+                        f: ts.bf16[16, 32], g: "tensor<4x?xf32>", h):
+    return a
+
+
+def test_a_tensor_annotation_without_rank_or_dtype_is_undeclared():
+    # The trace needs a rank and a dtype for every tensor argument, so an
+    # annotation that gives neither types nothing a call would not supply.
+    assert _undeclared_parameter_reasons(_rank_or_dtype_less) == (
+        ("a", "no dtype"), ("b", "no rank"), ("c", "no rank"),
+        ("d", "no rank"), ("h", "no annotation"))
+
+
+def test_a_laid_out_fully_typed_tensor_is_declared():
+    laid_out = ts._DtypeAnnotation("fp32", ("M", "K"), layout="row_major")
+
+    def fn(x):
+        return x
+
+    fn.__annotations__ = {"x": laid_out}
+    assert _undeclared_parameters(fn) == ()
+
+
+def _mm_relu_dtype_less(x: ts.Tensor["M", "K"], y: ts.Tensor["K", "N"]):
+    return ts.ops.relu(ts.ops.matmul(x, y))
+
+
+def test_a_dtype_less_signature_refuses_a_pre_call_read_and_names_why():
+    fn = ts.jit(_mm_relu_dtype_less)
+    with pytest.raises(TesseraJitError, match=CODE) as info:
+        fn.graph_ir
+    assert "'x' (no dtype)" in str(info.value)
+    assert "'y' (no dtype)" in str(info.value)
+
+
+def test_a_dtype_less_signature_specializes_and_executes():
+    a, b = _inputs()
+    fn = ts.jit(_mm_relu_dtype_less)
+    spec = fn.specialize(a, b)
+    args = spec.graph_ir.functions[0].args
+    assert [str(arg.ir_type) for arg in args] == ["tensor<4x8xf32>", "tensor<8x3xf32>"]
+    np.testing.assert_allclose(spec(a, b), _ref(a, b), rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(fn(a, b), _ref(a, b), rtol=1e-5, atol=1e-6)
+    assert fn.graph_ir.functions  # a read after the traced call answers
 
 
 def test_specialize_compiles_the_signature_and_executes_it():

@@ -34,8 +34,8 @@ from tessera.compiler.explain import (
 def trivial_jit():
     @tessera.jit
     def f(
-        x: tessera.Tensor["B", "D"],
-        y: tessera.Tensor["B", "D"],
+        x: tessera.Tensor["B", "D", "fp32"],
+        y: tessera.Tensor["B", "D", "fp32"],
     ) -> tessera.Tensor["B", "D"]:
         return tessera.ops.relu(tessera.ops.add(x, y))
 
@@ -175,8 +175,8 @@ class TestNextActionDerivation:
 
         @tessera.jit(target="rocm")
         def g(
-            x: tessera.Tensor["B", "D"],
-            y: tessera.Tensor["B", "D"],
+            x: tessera.Tensor["B", "D", "fp32"],
+            y: tessera.Tensor["B", "D", "fp32"],
         ) -> tessera.Tensor["B", "D"]:
             return tessera.ops.add(x, y)
 

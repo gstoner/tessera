@@ -701,8 +701,11 @@ files:
   `libhsa-runtime64`.
 - `bin/rocprofv3`: see §11.4.
 
-The built library's md5 was `48f26594967a6c9e47251ff753acce37`. The same file
-is on both boxes.
+The validated library has md5 `48f26594967a6c9e47251ff753acce37`, and the same
+file is on both boxes. A rebuild with the script is not byte-identical: its
+build ID and embedded source path differ. A script rebuild on Luna produced the
+same disassembly and the same `.text`, `.rodata` and `.data` sizes, then loaded
+and initialized HIP.
 
 ### 11.2 Validation (MEASURED)
 

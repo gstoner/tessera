@@ -52,7 +52,9 @@ cd "$WORK"
 echo "== work dir $WORK, SDK $WIN_SDK_INCLUDE, stock root $ROCM_STOCK"
 
 # Windows SDK headers: copy locally (the /mnt/c path has spaces and is slow).
-rm -rf winsdk && mkdir winsdk && cp -r "$WIN_SDK_INCLUDE/shared" winsdk/
+# The copy must be writable, or a rerun cannot delete it.
+if [ -d winsdk ]; then chmod -R u+w winsdk && rm -rf winsdk; fi
+mkdir winsdk && cp -r --no-preserve=mode "$WIN_SDK_INCLUDE/shared" winsdk/
 
 # Sources: rocm-systems at the release tag, sparse to what librocdxg needs.
 if [ ! -d rocm-systems/.git ]; then

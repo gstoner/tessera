@@ -216,12 +216,14 @@ def test_jit_mirrors_backward_facet_onto_compile_result():
         assert cr.backward.status is BackwardStatus.IR_TRANSFORMED
 
 
-# Annotated: an unannotated program has no compiled form before a call (JIT_UNSPECIALIZED_SIGNATURE).
+# Annotated with a rank and dtype: a program without them has no compiled form
+# before a call (JIT_UNSPECIALIZED_SIGNATURE). fp16, because ``target="rocm"``
+# resolves to the host's arch and gfx1201 admits flash_attn only in fp16/bf16.
 @tessera.jit(autodiff="reverse", wrt=("q", "k", "v"), target="rocm")
 def _fa_rocm(
-    q: tessera.Tensor["B", "H", "S", "D", "fp32"],
-    k: tessera.Tensor["B", "H", "S", "D", "fp32"],
-    v: tessera.Tensor["B", "H", "S", "D", "fp32"],
+    q: tessera.Tensor["B", "H", "S", "D", "fp16"],
+    k: tessera.Tensor["B", "H", "S", "D", "fp16"],
+    v: tessera.Tensor["B", "H", "S", "D", "fp16"],
 ):
     return tessera.ops.flash_attn(q, k, v)
 

@@ -40,9 +40,21 @@ librocdxg.
 The evidence is per device: gfx1151 results say nothing about gfx1201, and the
 reverse also holds.
 
+The 16 committed `rocm:gfx1151` autotune rows went stale with the pin, as
+Decision #11 intends. They were re-measured on Princess-Luna in a clean tree
+configured against the 10.2 pins:
+
+- winners are unchanged except one unseparated paged-KV row, which is not
+  served either way;
+- details: `benchmarks/baselines/autotune_corpus_rerecord_20261213/README.md`.
+
+That configure and build (rc 0) is the first tree built against 10.2's own
+hipcc.
+
 Not done:
 
-- No tree configured against 10.2's own hipcc has been swept.
+- No full sweep has been run in a 10.2-configured tree; the sweeps above used
+  10.0-built trees.
 - Exact-device proof packets recorded under 10.0 keep their 10.0 label.
 - `rocprofv3` now records traces, counters and ATT on both boxes (§11.4), but
   no Tessera lane consumes them yet.

@@ -24,6 +24,8 @@
 set -euo pipefail
 
 WORK=${1:-$HOME/rocdxg-up}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd -P)   # absolute: the script changes directory below
 ROCM_STOCK=${ROCM_STOCK:-/opt/rocm/core-10.2}
 TAG=therock-10.2
 TAG_COMMIT=43fa692e568e65a1fb84f2d1c74415b042839f10   # the commit the annotated tag names
@@ -47,7 +49,6 @@ if [ -z "${WIN_SDK_INCLUDE:-}" ]; then
 fi
 [ -f "$WIN_SDK_INCLUDE/shared/d3dkmthk.h" ] || die "d3dkmthk.h not found under $WIN_SDK_INCLUDE/shared"
 
-mkdir -p "$WORK"
 cd "$WORK"
 echo "== work dir $WORK, SDK $WIN_SDK_INCLUDE, stock root $ROCM_STOCK"
 
@@ -101,10 +102,14 @@ if [ -e "$root" ]; then
   mv "$root" "$root.old.$$"
 fi
 mkdir -p "$root/lib" "$root/bin"
-for entry in "$ROCM_STOCK"/*; do
+# Hidden entries too: .info/version is the release marker that evidence
+# recorders read from the selected toolkit.
+for entry in "$ROCM_STOCK"/* "$ROCM_STOCK"/.[!.]*; do
+  [ -e "$entry" ] || continue
   name=$(basename "$entry")
   case "$name" in lib|bin) ;; *) ln -s "$entry" "$root/$name" ;; esac
 done
+[ -f "$root/.info/version" ] || die "$root has no .info/version release marker"
 for entry in "$ROCM_STOCK"/lib/* "$ROCM_STOCK"/lib/.[!.]*; do
   [ -e "$entry" ] || continue
   ln -s "$entry" "$root/lib/"

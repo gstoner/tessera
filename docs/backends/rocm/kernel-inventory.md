@@ -5,11 +5,11 @@ authority: Companion to Phase H ROCm backend pre-work
 last_updated: 2026-09-21
 ---
 
-# ROCm 10.0 MFMA / WMMA Kernel Inventory
+# ROCm 10.2 MFMA / WMMA Kernel Inventory
 
 > Reference enumerating every fused kernel Tessera plans to ship on AMD
-> CDNA 2/3/4 (MFMA) and RDNA 3 / RDNA 3.5 / RDNA 4 (WMMA) under ROCm 10.0 +
-> HIP 7.15. Companion to `docs/backends/nvidia/kernel-inventory.md` (parallel
+> CDNA 2/3/4 (MFMA) and RDNA 3 / RDNA 3.5 / RDNA 4 (WMMA) under ROCm 10.2 +
+> HIP 7.17. Companion to `docs/backends/nvidia/kernel-inventory.md` (parallel
 > coverage tracking) and `docs/backends/apple/kernel-guide.md`.
 >
 > **Execution status (2026-09-21):** far past hardware-free. On the
@@ -45,7 +45,7 @@ last_updated: 2026-09-21
 This document is the **authoritative kernel inventory** for the
 ROCm backend. It captures:
 
-1. The **toolchain pin** — ROCm 10.0 + HIP 7.15 (RCCL floor 2.22,
+1. The **toolchain pin** — ROCm 10.2 + HIP 7.17 (RCCL floor 2.22,
    rocBLAS 5.0, MIOpen 3.5).
 2. The **shipped + planned fused kernel surface** across CDNA 2
    (gfx90a / MI250), CDNA 3 (gfx940 / MI300A, gfx942 / MI300X),
@@ -65,8 +65,8 @@ ROCm backend. It captures:
 
 | Pin | Value |
 |---|---|
-| ROCm | **10.0** |
-| HIP | **7.15** |
+| ROCm | **10.2** |
+| HIP | **7.17** |
 | RCCL | **2.22 minimum** |
 | rocBLAS | **≥ 5.0.0** |
 | MIOpen | **≥ 3.5.0** |

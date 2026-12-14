@@ -128,7 +128,7 @@ class TestH2MFMATableSync:
         # Auto-generated banner
         assert "Auto-generated" in body
         # Toolchain pin
-        assert "ROCm target pin: 10.0" in body   # bumped 2026-09-15
+        assert "ROCm target pin: 10.2" in body   # bumped 2026-12-12
 
     def test_mfma_table_in_sync_with_python_source(self):
         """The on-disk `mfma_table.inc` must match what
@@ -186,8 +186,8 @@ class TestG6H6CMakeToolchainPin:
         assert 'TESSERA_REQUIRED_CUDA_VERSION   "13.5"' in body
         assert 'TESSERA_REQUIRED_PTX_ISA        "9.5"' in body
         assert 'TESSERA_REQUIRED_NCCL_VERSION   "2.22"' in body
-        assert 'TESSERA_REQUIRED_ROCM_VERSION   "10.0"' in body
-        assert 'TESSERA_REQUIRED_HIP_VERSION    "7.15"' in body
+        assert 'TESSERA_REQUIRED_ROCM_VERSION   "10.2"' in body
+        assert 'TESSERA_REQUIRED_HIP_VERSION    "7.17"' in body
         assert 'TESSERA_REQUIRED_RCCL_VERSION   "2.22"' in body
 
     def test_exports_pin_functions(self):
@@ -260,7 +260,7 @@ class TestH78HipccCompileValidator:
 
     def test_validator_pins_hip_7_2_3(self):
         body = HIPCC_VALIDATOR.read_text()
-        assert "MIN_HIP_VERSION = (7, 15, 0)" in body
+        assert "MIN_HIP_VERSION = (7, 17, 0)" in body
 
     def test_validator_covers_amdgcn_instruction_probe_catalog(self):
         body = HIPCC_VALIDATOR.read_text()
@@ -323,8 +323,8 @@ class TestG9H8CollectivePin:
 
     def test_pins_rocm_marker(self):
         body = ADAPTER_PIN_HEADER.read_text()
-        assert 'TESSERA_TARGET_ROCM         "10.0"' in body
-        assert 'TESSERA_TARGET_HIP          "7.15"' in body
+        assert 'TESSERA_TARGET_ROCM         "10.2"' in body
+        assert 'TESSERA_TARGET_HIP          "7.17"' in body
 
     def test_static_assert_via_error_directive(self):
         """If NCCL/RCCL headers are present at compile time and the
@@ -401,8 +401,8 @@ class TestToolchainPinConsistency:
             TESSERA_TARGET_HIP,
             TESSERA_TARGET_RCCL_MIN,
         )
-        assert TESSERA_TARGET_ROCM == "10.0"
-        assert TESSERA_TARGET_HIP == "7.15"
+        assert TESSERA_TARGET_ROCM == "10.2"
+        assert TESSERA_TARGET_HIP == "7.17"
         assert TESSERA_TARGET_RCCL_MIN == "2.22"
 
         cmake_body = TOOLCHAIN_CMAKE.read_text()

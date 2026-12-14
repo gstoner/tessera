@@ -1,0 +1,35 @@
+racing 2 candidates: rocm_generic_hip, rocm_wmma_gemm
+evicted 0 current gfx1151 fused_region rows; 8 stale (pre-toolchain-identity) rows will be re-measured and replaced
+device key rocm:gfx1151; disassembler /home/gstoner/rocdxg-up/root102fix/llvm/bin/llvm-objdump
+  64x64 end_to_end: rocm_generic_hip       separated  margin=53.13% noise=4.15%
+      rocm_generic_hip: source=7c0d3bcb6d508c70 cache_key=5fddd0986b2ddc87 build='hipcc --offload-arch=gfx1151 -O3 -fPIC -shared'
+      rocm_wmma_gemm: stream=cc3dbae2ae69ee17 data=.rodata:0 kd=31403dd5a113c53d n=11560
+  64x64 device    : rocm_wmma_gemm         separated  margin=89.16% noise=1.04%
+      rocm_generic_hip: source=7c0d3bcb6d508c70 cache_key=5fddd0986b2ddc87 build='hipcc --offload-arch=gfx1151 -O3 -fPIC -shared'
+      rocm_wmma_gemm: stream=cc3dbae2ae69ee17 data=.rodata:0 kd=31403dd5a113c53d n=11560
+  256x256 end_to_end: rocm_wmma_gemm         separated  margin=51.61% noise=3.56%
+      rocm_generic_hip: source=7c0d3bcb6d508c70 cache_key=5fddd0986b2ddc87 build='hipcc --offload-arch=gfx1151 -O3 -fPIC -shared'
+      rocm_wmma_gemm: stream=cc3dbae2ae69ee17 data=.rodata:0 kd=31403dd5a113c53d n=11560
+  256x256 device    : rocm_wmma_gemm         separated  margin=99.30% noise=1.67%
+      rocm_generic_hip: source=7c0d3bcb6d508c70 cache_key=5fddd0986b2ddc87 build='hipcc --offload-arch=gfx1151 -O3 -fPIC -shared'
+      rocm_wmma_gemm: stream=cc3dbae2ae69ee17 data=.rodata:0 kd=31403dd5a113c53d n=11560
+  512x512 end_to_end: rocm_wmma_gemm         separated  margin=86.47% noise=4.97%
+      rocm_generic_hip: source=7c0d3bcb6d508c70 cache_key=5fddd0986b2ddc87 build='hipcc --offload-arch=gfx1151 -O3 -fPIC -shared'
+      rocm_wmma_gemm: stream=cc3dbae2ae69ee17 data=.rodata:0 kd=31403dd5a113c53d n=11560
+  512x512 device    : rocm_wmma_gemm         separated  margin=99.85% noise=1.25%
+      rocm_generic_hip: source=7c0d3bcb6d508c70 cache_key=5fddd0986b2ddc87 build='hipcc --offload-arch=gfx1151 -O3 -fPIC -shared'
+      rocm_wmma_gemm: stream=cc3dbae2ae69ee17 data=.rodata:0 kd=31403dd5a113c53d n=11560
+  1024x1024 end_to_end: rocm_wmma_gemm         separated  margin=94.95% noise=2.24%
+      rocm_generic_hip: source=7c0d3bcb6d508c70 cache_key=5fddd0986b2ddc87 build='hipcc --offload-arch=gfx1151 -O3 -fPIC -shared'
+      rocm_wmma_gemm: stream=97baa4c06a2cb0ef data=.rodata:0 kd=80c97e7272d224ed n=21744
+  1024x1024 device    : rocm_wmma_gemm         separated  margin=99.90% noise=0.75%
+      rocm_generic_hip: source=7c0d3bcb6d508c70 cache_key=5fddd0986b2ddc87 build='hipcc --offload-arch=gfx1151 -O3 -fPIC -shared'
+      rocm_wmma_gemm: stream=97baa4c06a2cb0ef data=.rodata:0 kd=80c97e7272d224ed n=21744
+
+device rows timed by: device_event
+
+           rows  rocm  other  ranked  separated  unseparated  never_asked
+  before   124    16    108     115         31           82            2
+  after    124    16    108     115         31           82            2
+
+wrote /home/gstoner/programming/tessera-wt-rocm102-rerecord/benchmarks/baselines/autotune_corpus.json

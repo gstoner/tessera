@@ -188,6 +188,37 @@ def test_jit_emit_single_op_package_dispatches(tmp_path):
                        rtol=1e-4, atol=2e-4)
 
 
+@tessera.jit(target="apple_gpu")
+def _mm_dtype_less(A: Tensor["M", "K"], B: Tensor["K", "N"]):
+    return tessera.ops.matmul(A, B)
+
+
+def test_jit_emit_package_specializes_a_dtype_less_signature(tmp_path):
+    """Example operands type an undeclared signature: ``emit_package`` authors
+    from the program compiled for them instead of reading the decoration's
+    module, which has no compiled form before a call."""
+    _require_packaged_ml()
+    rng = np.random.default_rng(53)
+    a = rng.standard_normal((8, 6)).astype(np.float32)
+    b = rng.standard_normal((6, 5)).astype(np.float32)
+    pkg = _mm_dtype_less.emit_package(
+        tmp_path / "mm_dl.mtlpackage", example_args=[a, b])
+    assert pkg is not None
+    out = _dispatch(pkg, [a, b], (8, 5))
+    assert np.allclose(out, a @ b, rtol=1e-4, atol=2e-4)
+
+
+def test_jit_emit_package_specialization_recognizes_the_region():
+    """Recognition is device-free: the specialization ``emit_package`` reads
+    carries the region decoration would recognize for a typed signature."""
+    a = np.ones((8, 6), np.float32)
+    b = np.ones((6, 5), np.float32)
+    rec = _mm_dtype_less.for_signature(a, b).recognized_package
+    assert rec is not None and rec.kind == "matmul" and rec.arity == 2
+    assert _mm_dtype_less.emit_package(
+        example_args=[a.astype(np.float64), b]) is None
+
+
 def test_jit_emit_rejects_non_fp32_examples(tmp_path):
     """Authoring is fp32-only — a non-fp32 example arg yields None, not a
     wrong-dtype package."""

@@ -3,8 +3,16 @@ audit_role: plan
 plan_state: landing
 owner: Apple backend
 target: apple_gpu
-last_updated: 2026-12-10
+last_updated: 2026-12-14
 ---
+## E2E-REAL-6F-rank-dtype-less-2026-12-13 — a tensor annotation without a rank or dtype declares nothing
+
+Owner: **E2E-REAL-6F**; sync `E2E-REAL-6F-rank-dtype-less-2026-12-13`; log: [2026-12-13 entry](../../compiler/INTEGRATED_COMPILER_LOG.md#2026-12-13--e2e-real-6f-a-tensor-annotation-without-a-rank-or-dtype-declares-nothing).
+
+Shared contract changed: a `@jit` parameter whose tensor annotation has no rank (`ts.f32`, bare `Tensor`) or no dtype (`Tensor["B", "D"]`) is undeclared, like an unannotated one, so a read of the compiled form before a call refuses with `JIT_UNSPECIALIZED_SIGNATURE` instead of returning an AST module over `?` types. Rank-0 annotations (`ts.f32[()]`, `"tensor<f32>"`) stay declared. Reading after a call, `fn.specialize(*examples)` or `fn.for_signature(*examples)` gives the compiled form.
+
+Outcome: **parity validated on the Mac (M1 Max, macOS 27.2)** -- unit sweep green. Apple-specific: `recognized_package` now reads the traced decoration module, so a typed single-op `apple_gpu` program reports its package; a specialization now carries `recognized_package`, and `emit_package(example_args=...)` authors from `for_signature(*examples)`, so a dtype-less `apple_gpu` program still emits a package (`test_apple_jit_emit_package.py`, dispatched on the Mac).
+
 ## CONFORMANCE-HOST-PIN-2026-12-10 — the conformance dashboard's generic columns no longer follow the host's chip pin
 
 Owner: audit generator (`compiler/conformance_matrix.py`,

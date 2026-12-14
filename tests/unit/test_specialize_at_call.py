@@ -16,6 +16,7 @@ import pytest
 import tessera as ts
 from tessera.compiler.diagnostic_codes import code_lookup as lookup
 from tessera.compiler.diagnostics import JitDiagnosticCode
+from tessera.compiler.graph_ir import _annotation_to_ir_type
 from tessera.compiler.jit import (
     TesseraJitError,
     _undeclared_parameter_reasons,
@@ -97,6 +98,29 @@ def test_a_tensor_annotation_without_rank_or_dtype_is_undeclared():
     assert _undeclared_parameter_reasons(_rank_or_dtype_less) == (
         ("a", "no dtype"), ("b", "no rank"), ("c", "no rank"),
         ("d", "no rank"), ("h", "no annotation"))
+
+
+def _rank_zero(a: ts.f32[()], b: ts.Tensor["fp32"], c: "tensor<f32>",
+               d: "tensor<?>"):
+    return a
+
+
+def test_a_rank_zero_tensor_annotation_is_declared():
+    # ``()`` is a known rank of zero, not a missing rank: only the unranked
+    # ``*`` form leaves the rank to a call. An MLIR rank-0 string parses to
+    # its element type; one without a known element type still has no dtype.
+    assert _undeclared_parameter_reasons(_rank_zero) == (("d", "no dtype"),)
+    ir = _annotation_to_ir_type("tensor<f32>")
+    assert (ir.shape, ir.dtype, str(ir)) == ((), "fp32", "tensor<f32>")
+
+
+def _relu_rank_zero(x: ts.f32[()]):
+    return ts.ops.relu(x)
+
+
+def test_a_rank_zero_signature_reads_before_a_call():
+    fn = ts.jit(_relu_rank_zero)
+    assert [str(arg.ir_type) for arg in fn.graph_ir.functions[0].args] == ["tensor<f32>"]
 
 
 def test_a_laid_out_fully_typed_tensor_is_declared():

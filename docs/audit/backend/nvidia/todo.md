@@ -3,8 +3,16 @@ audit_role: plan
 plan_state: landing
 owner: NVIDIA backend
 target: nvidia_sm120
-last_updated: 2026-12-10
+last_updated: 2026-12-14
 ---
+## E2E-REAL-6F-rank-dtype-less-2026-12-13 — a tensor annotation without a rank or dtype declares nothing
+
+Owner: **E2E-REAL-6F**; sync `E2E-REAL-6F-rank-dtype-less-2026-12-13`; log: [2026-12-13 entry](../../compiler/INTEGRATED_COMPILER_LOG.md#2026-12-13--e2e-real-6f-a-tensor-annotation-without-a-rank-or-dtype-declares-nothing).
+
+Shared contract changed: a `@jit` parameter whose tensor annotation has no rank (`ts.f32`, bare `Tensor`) or no dtype (`Tensor["B", "D"]`) is undeclared, like an unannotated one, so a read of the compiled form before a call refuses with `JIT_UNSPECIALIZED_SIGNATURE` instead of returning an AST module over `?` types. Rank-0 annotations (`ts.f32[()]`, `"tensor<f32>"`) stay declared. Reading after a call, `fn.specialize(*examples)` or `fn.for_signature(*examples)` gives the compiled form.
+
+Outcome: **parity validated on sm_120 (RTX 5070, The-Super-Bear)** -- full-order `tests/device/nvidia` fails the identical 520 node IDs as main 6b487c95b (pre-existing, mostly order-dependent); no NVIDIA lowering changed. Device scripts that read a compiled form before a call on a dtype-less signature now refuse; annotate or call first.
+
 ## NVIDIA-BENCH-COMPILER-RESOLVE-2026-12-10 — sm_120 attention harnesses resolve tessera-opt instead of reading a raw env var
 
 Owner: NVIDIA device harnesses (`tests/_support/nvidia.py`,

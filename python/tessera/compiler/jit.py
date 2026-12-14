@@ -415,7 +415,9 @@ def _tensor_annotation_gap(annotation: Any) -> Optional[str]:
     except Exception:
         return "no rank"
     shape = ir_type.shape
-    if not shape or "*" in shape:
+    # ``()`` is a known rank of zero (``ts.f32[()]``, ``Tensor["fp32"]``), not
+    # a missing one: only the unranked ``*`` form leaves the rank to a call.
+    if "*" in shape:
         return "no rank"
     if ir_type.dtype is None:
         return "no dtype"
@@ -1173,7 +1175,24 @@ class JitFn:
         shape. The authored package loads + dispatches through PK1-PK7 and is
         positionally bound (``fill_input_at`` / ``read_output_at``).
         """
-        rec = self.recognized_package
+        source: "JitFn" = self
+        if example_args is not None:
+            # Example operands type an undeclared signature: author from the
+            # program compiled for them (``for_signature``), as a call would,
+            # instead of reading the decoration's module, which has no
+            # compiled form before a call (JIT_UNSPECIALIZED_SIGNATURE).
+            # Shapes and the fp32 check come first, so an example that
+            # cannot be authored is declined without tracing.
+            example_args = tuple(example_args)
+            for a in example_args:
+                if getattr(a, "shape", None) is None:
+                    return None
+                dt = getattr(a, "dtype", None)
+                if dt is not None and "float32" not in str(dt) \
+                        and "f32" not in str(dt):
+                    return None  # authoring is fp32-only
+            source = self.for_signature(*example_args)
+        rec = source.recognized_package
         if rec is None:
             return None
 
@@ -1197,16 +1216,8 @@ class JitFn:
             return self._author_plan(static_plan, out_path)
 
         # Derive concrete shapes (+ fp32 check) from the example tensors.
-        shapes: List[Tuple[int, ...]] = []
-        for a in example_args:
-            sh = getattr(a, "shape", None)
-            if sh is None:
-                return None
-            dt = getattr(a, "dtype", None)
-            if dt is not None and "float32" not in str(dt) \
-                    and "f32" not in str(dt):
-                return None  # authoring is fp32-only
-            shapes.append(tuple(int(d) for d in sh))
+        shapes: List[Tuple[int, ...]] = [
+            tuple(int(d) for d in a.shape) for a in example_args]
 
         from .apple_package_author import plan_from_shapes
         plan = plan_from_shapes(rec, shapes)
@@ -1608,8 +1619,19 @@ class JitFn:
             target_kind=normalize_target_kind(self.target),
             cpu_tile=tile, deterministic=self.deterministic,
             seed=self.seed, constraints=self.constraints.constraints)
+        # Recognized from the specialized module exactly as decoration does
+        # for a typed apple_gpu signature, so ``emit_package`` can author
+        # from a specialization.
+        recognized_package = None
+        if normalize_target_kind(self.target) == "apple_gpu":
+            try:
+                from .apple_package_author import recognize_op
+                recognized_package = recognize_op(emission.module)
+            except Exception:
+                recognized_package = None
         specialized = JitFn(
             fn=self._fn, graph_ir=emission.module,
+            recognized_package=recognized_package,
             inferred_effect=self.inferred_effect,
             constraints=copy.deepcopy(self.constraints),
             deterministic=self.deterministic, seed=self.seed,

@@ -1,39 +1,40 @@
 ---
-last_updated: 2026-12-13
+last_updated: 2026-12-14
 audit_role: plan
 plan_state: open
 owner: x86 backend
 target: x86_avx512
 scope: x86 AVX-512 implementation/proof; AMX retired (superseded by ACE)
 ---
-## X86-ISA-TIER-1 — ISA tiers (base → v3 → v4) through one generated MLIR/LLVM lowering
+## X86-ISA-TIER-1 — x86 ISA tiers: three near-term slices, the full tier model deferred
 
 Owner: x86 backend / compiler foundation; sync `X86-ISA-TIER-2026-12-13`.
 Plan: [`docs/audit/compiler/X86_ISA_TIER_PLAN.md`](../../compiler/X86_ISA_TIER_PLAN.md)
-(state `open`; adversarially reviewed, findings in its §10).
+(state `open`; rescoped 2026-12-14).
 
-What is open: the executable lane accepts only `x86_64_base` (scalar,
-softmax/reduction) and `x86_64_avx512`; every family lowers to a hand-written
-AVX-512 C symbol; `zen5-avx512` is a hardcoded Schedule/Tile arch in 159
-places, including artifact identity; the Zen 2 host (Super-Bear, AVX2 only)
-has no tier between scalar and AVX-512. The plan makes the ISA level a
-performance-key attribute (`#tessera_x86.target<level, features>`), adds a
-semantic numerics key, adopts `tools/tessera-jit`'s linalg → vector → LLVM
-pipeline as the one tier-parameterized generator (Decision #31), keeps the C
-kernels as Tier-3 arbiter candidates (Decision #28), and lands Target IR ops
-only with producer and consumer (Decision #29). Slices T0–T6 with host routing
-are in the plan's §7.
+The default CPU `@jit` path (`tools/tessera-jit`) already builds for the host
+it runs on (`detectHost()`), so a named ISA tier waits until x86 code is
+compiled on one host and run on another; the `x86` target lane stays
+AVX-512-only because its only non-AVX-512 fleet host is the NVIDIA box. Open
+now: S1 — Super-Bear `build/` with `TESSERA_BUILD_X86_BACKEND=ON` and an x86
+pattern in `tests/_support/backend_absence.py`, so the ~670 Zen 2 x86 unit
+failures become named skips; S2 — delete the producer-less
+`avx512_gemm_microkernel`, `pack_b_panel` and `elementwise` directives and
+their #29 waivers; S3 — derive `tessera-jit`'s GEMM register tile from the host
+instead of the fixed `[8, 16, 16]`, which needs all 16 ymm on AVX2. Deferred
+work and the trigger for each are in the plan's §4.
 
-First slice (T0): configure Super-Bear's `build/` with
-`TESSERA_BUILD_X86_BACKEND=ON` and gate the x86 unit tests on the
-`tessera_x86` dialect being registered, so the ~670 Zen 2 failures recorded in
-the 2026-12-13 E2E-REAL-6F sweep reduce to a named, explained set.
+Sibling outcomes: ROCm, NVIDIA, Apple — **not applicable**; S1–S2 are x86
+build/Target IR changes. S3 touches the shared CPU JIT lane, so the arm64 Mac
+is measured as its own lane in S3, not assumed.
 
-Sibling outcomes: ROCm, NVIDIA, Apple — **not applicable**; the tier model and
-numerics key are x86 Target IR contracts. The numerics-key idea (reduction
-order, contraction, transcendental id, denormal mode as a semantic key) may be
-worth reusing by other backends; that is a follow-up, not a claim.
+## E2E-REAL-6F-rank-dtype-less-2026-12-13 — a tensor annotation without a rank or dtype declares nothing
 
+Owner: **E2E-REAL-6F**; sync `E2E-REAL-6F-rank-dtype-less-2026-12-13`; log: [2026-12-13 entry](../../compiler/INTEGRATED_COMPILER_LOG.md#2026-12-13--e2e-real-6f-a-tensor-annotation-without-a-rank-or-dtype-declares-nothing).
+
+Shared contract changed: a `@jit` parameter whose tensor annotation has no rank (`ts.f32`, bare `Tensor`) or no dtype (`Tensor["B", "D"]`) is undeclared, like an unannotated one, so a read of the compiled form before a call refuses with `JIT_UNSPECIALIZED_SIGNATURE` instead of returning an AST module over `?` types. Rank-0 annotations (`ts.f32[()]`, `"tensor<f32>"`) stay declared. Reading after a call, `fn.specialize(*examples)` or `fn.for_signature(*examples)` gives the compiled form.
+
+Outcome: **parity validated by the Zen 5 unit lanes (Princess-Luna, Tajasarus)**; no x86 lowering changed. Super-Bear (Zen 2) x86 unit tests fail only when `TESSERA_OPT` names a tessera-opt built without `tessera_x86` -- main fails the same 671 that way; with the box's normal environment they pass or skip.
 ## CONFORMANCE-HOST-PIN-2026-12-10 — the conformance dashboard's generic columns no longer follow the host's chip pin
 
 Owner: audit generator (`compiler/conformance_matrix.py`,

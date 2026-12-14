@@ -63,7 +63,7 @@ def test_jit_decoration_succeeds_for_augassign(
         import tessera
 
         @tessera.jit
-        def f(a: tessera.Tensor["M", "N"], b: tessera.Tensor["M", "N"]):
+        def f(a: tessera.Tensor["M", "N", "fp32"], b: tessera.Tensor["M", "N", "fp32"]):
             c = tessera.ops.relu(a)
             c {op_symbol} b
             return c
@@ -72,7 +72,7 @@ def test_jit_decoration_succeeds_for_augassign(
     # JIT decoration succeeded (this would have raised pre-fix).
     assert fn.compile_result is not None
     # The IR contains both ops, with the correct SSA renaming.
-    mlir = fn.graph_ir.to_mlir(verify=False)
+    mlir = fn._ensure_legacy_graph_ir().to_mlir(verify=False)  # the AST oracle's SSA naming
     assert "tessera.relu" in mlir
     assert expected_op in mlir, mlir
     # The result is two distinct SSA names — no duplicate.
@@ -88,13 +88,13 @@ def test_aug_assign_rhs_reads_old_binding(tmp_path):
         import tessera
 
         @tessera.jit
-        def f(a: tessera.Tensor["M", "N"], b: tessera.Tensor["M", "N"]):
+        def f(a: tessera.Tensor["M", "N", "fp32"], b: tessera.Tensor["M", "N", "fp32"]):
             c = tessera.ops.relu(a)
             c -= b
             return c
     """).strip() + "\n"
     fn = _decorate_via_jit(tmp_path, src)
-    mlir = fn.graph_ir.to_mlir(verify=False)
+    mlir = fn._ensure_legacy_graph_ir().to_mlir(verify=False)  # the AST oracle's SSA naming
     # The sub's left operand must be the OLD %c (the relu result), not
     # the new %c__1 (the sub's own result). If the alias map updated too
     # early, this assertion fails with `tessera.sub(%c__1, %b)`.
@@ -110,13 +110,13 @@ def test_jit_decoration_succeeds_for_plain_rebinding(tmp_path):
         import tessera
 
         @tessera.jit
-        def f(a: tessera.Tensor["M", "N"], b: tessera.Tensor["M", "N"]):
+        def f(a: tessera.Tensor["M", "N", "fp32"], b: tessera.Tensor["M", "N", "fp32"]):
             c = tessera.ops.relu(a)
             c = c + b
             return c
     """).strip() + "\n"
     fn = _decorate_via_jit(tmp_path, src)
-    mlir = fn.graph_ir.to_mlir(verify=False)
+    mlir = fn._ensure_legacy_graph_ir().to_mlir(verify=False)  # the AST oracle's SSA naming
     assert "%c__1 = tessera.add(%c, %b)" in mlir, mlir
 
 
@@ -126,7 +126,7 @@ def test_three_way_chain_versions_ssa_names_monotonically(tmp_path):
         import tessera
 
         @tessera.jit
-        def f(a: tessera.Tensor["M", "N"], b: tessera.Tensor["M", "N"]):
+        def f(a: tessera.Tensor["M", "N", "fp32"], b: tessera.Tensor["M", "N", "fp32"]):
             c = tessera.ops.relu(a)
             c = c + b
             c = c + b
@@ -134,7 +134,7 @@ def test_three_way_chain_versions_ssa_names_monotonically(tmp_path):
             return c
     """).strip() + "\n"
     fn = _decorate_via_jit(tmp_path, src)
-    mlir = fn.graph_ir.to_mlir(verify=False)
+    mlir = fn._ensure_legacy_graph_ir().to_mlir(verify=False)  # the AST oracle's SSA naming
     # Four distinct SSA names: c, c__1, c__2, c__3.
     for name in ("%c ", "%c__1", "%c__2", "%c__3"):
         assert name in mlir, f"missing {name!r} in:\n{mlir}"
@@ -155,7 +155,7 @@ def test_to_mlir_with_verify_succeeds_after_rebinding(tmp_path):
         import tessera
 
         @tessera.jit
-        def f(a: tessera.Tensor["M", "N"], b: tessera.Tensor["M", "N"]):
+        def f(a: tessera.Tensor["M", "N", "fp32"], b: tessera.Tensor["M", "N", "fp32"]):
             c = tessera.ops.relu(a)
             c -= b
             return c
@@ -177,7 +177,7 @@ def test_compile_result_executable_for_rebinding_cpu_path(tmp_path):
         import tessera
 
         @tessera.jit
-        def f(a: tessera.Tensor["M", "N"], b: tessera.Tensor["M", "N"]):
+        def f(a: tessera.Tensor["M", "N", "fp32"], b: tessera.Tensor["M", "N", "fp32"]):
             c = tessera.ops.relu(a)
             c = c + b
             return c

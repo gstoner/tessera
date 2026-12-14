@@ -23,15 +23,18 @@ from pathlib import Path
 import numpy as np
 
 import tessera as ts
+from tessera.compiler.jit import _concrete_signature
 
 _PKG = Path(ts.__file__).resolve().parent
 
 
 # ── Finding 1e — zero TRACE_DEFERRED on the known-good corpus ────────────────
 
-# Annotated so decoration runs the AST lowering + compile this guard locks: an
-# unannotated body defers that emission to a concrete call
-# (JIT_UNSPECIALIZED_SIGNATURE), and TRACE_DEFERRED is recorded only by it.
+# Ranked but dtype-less, so the decoration does not trace and the AST lowering
+# + compile this guard locks stays the program's emission. Such a signature
+# has no compiled form outside a call (JIT_UNSPECIALIZED_SIGNATURE), so the
+# guard reads it as a call does (``_concrete_signature``); TRACE_DEFERRED is
+# recorded only by that emission.
 _T = ts.Tensor
 
 def _matmul(x: _T["M", "K"], w: _T["K", "N"]):
@@ -77,7 +80,8 @@ def test_known_good_apple_gpu_corpus_emits_no_trace_deferred():
     offenders = []
     for fn in _GOOD_CORPUS:
         jitted = ts.jit(target="apple_gpu")(fn)
-        codes = [d.code for d in (jitted.lowering_diagnostics or [])]
+        with _concrete_signature(jitted):
+            codes = [d.code for d in (jitted.lowering_diagnostics or [])]
         if "JIT_APPLE_GPU_TRACE_DEFERRED" in codes:
             offenders.append(fn.__name__)
     assert not offenders, (

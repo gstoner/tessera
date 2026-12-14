@@ -31,15 +31,17 @@ class TestDryRun:
 
         call_count = {"n": 0}
 
-        # Annotated so decoration lowers the signature without running the
-        # body (example_args would trace it once over symbolic values).
-        def f(x: tessera.Tensor[4, 4], y: tessera.Tensor[4, 4]):
-            call_count["n"] += 1
+        # A fully typed signature is traced at decoration: the body runs
+        # once over symbolic values, never over concrete arrays. Count only
+        # concrete executions.
+        def f(x: tessera.Tensor[4, 4, "fp32"], y: tessera.Tensor[4, 4, "fp32"]):
+            if isinstance(x, np.ndarray) or isinstance(y, np.ndarray):
+                call_count["n"] += 1
             return tessera.ops.add(x, y)
 
         ex = dry_run(f)
-        # The function body was never executed — the call counter
-        # stays at 0.
+        # The function body was never executed on concrete inputs — the
+        # call counter stays at 0.
         assert call_count["n"] == 0
         # But the Explain object has IR layers populated.
         assert ex.ir.graph is not None

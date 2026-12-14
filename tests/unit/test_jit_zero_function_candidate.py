@@ -45,7 +45,7 @@ import pytest
 import tessera as ts
 from tessera import ops
 from tessera.compiler.diagnostics import JitDiagnosticCode
-from tessera.compiler.jit import TesseraJitError
+from tessera.compiler.jit import TesseraJitError, _concrete_signature
 from tessera.compiler.trace import TesseraTraceError
 
 gpu = pytest.mark.hardware_apple_gpu
@@ -70,9 +70,11 @@ def _unlowerable_intermediate(x):
     return ops.relu(y)       # -> dangling operand -> function fails verify
 
 
-# The same body with a declared signature, for the tests that inspect the
-# candidate module before any call: an unannotated program has no compiled
-# form outside a call (JIT_UNSPECIALIZED_SIGNATURE).
+# The same body, for the tests that inspect the AST candidate module before
+# any call. A signature without a rank and dtype has no compiled form outside a
+# call (JIT_UNSPECIALIZED_SIGNATURE), and a typed one is traced at decoration
+# and never builds the candidate, so these tests read it as a call does: under
+# ``_concrete_signature``, the context ``__call__`` holds.
 def _unlowerable_intermediate_declared(x: ts.Tensor["N"]):
     y = _not_a_graph_op(x)
     return ops.relu(y)
@@ -83,9 +85,10 @@ def _unlowerable_intermediate_declared(x: ts.Tensor["N"]):
 def test_apple_gpu_candidate_module_has_zero_functions():
     """The state that used to crash is reachable, and is what we think it is."""
     fn = _decorate("apple_gpu", _unlowerable_intermediate_declared)
-    assert fn._legacy_graph_ir is not None
-    assert fn._legacy_graph_ir.functions == []
-    assert fn._needs_trace is True
+    with _concrete_signature(fn):
+        assert fn._legacy_graph_ir is not None
+        assert fn._legacy_graph_ir.functions == []
+        assert fn._needs_trace is True
 
 
 def test_zero_function_candidate_does_not_raise_indexerror():
@@ -96,8 +99,9 @@ def test_zero_function_candidate_does_not_raise_indexerror():
     """
     fn = _decorate("apple_gpu", _unlowerable_intermediate_declared)
     # The deferred decoration builds the empty candidate on first read.
-    assert fn._legacy_graph_ir.functions == []
-    fn._establish_tracer_authority((np.zeros(3, np.float32),), {})
+    with _concrete_signature(fn):
+        assert fn._legacy_graph_ir.functions == []
+        fn._establish_tracer_authority((np.zeros(3, np.float32),), {})
     # The decoration-time effect stands in for the body we could not read, and
     # routing records that the AST candidate was not superseded.
     assert fn.frontend_authority.startswith("legacy_candidate")
@@ -217,12 +221,14 @@ def test_differential_gate_materializes_the_oracle_and_reports_a_verdict():
     certificate and never as an ``IndexError``.
     """
     fn = _decorate("apple_gpu", _unlowerable_intermediate_declared)
-    assert fn._legacy_graph_ir.functions == []
+    with _concrete_signature(fn):
+        assert fn._legacy_graph_ir.functions == []
     with pytest.raises(TesseraJitError, match="lacks differential parity"):
         fn.frontend_differential(np.array([1.0, -2.0, 4.0], np.float32))
     # The oracle was materialized on demand, exactly as for a tracer-authored
     # module whose candidate was never stored.
-    assert len(fn._legacy_graph_ir.functions) == 1
+    with _concrete_signature(fn):
+        assert len(fn._legacy_graph_ir.functions) == 1
 
 
 def test_nonreexecuting_gate_materializes_the_oracle_and_reports_a_verdict():
@@ -293,9 +299,10 @@ def test_call_time_constraints_are_re_checked_on_a_trace_deferred_function():
         y = _not_a_graph_op(a)
         return ops.matmul(y, b)
 
-    assert deferred._legacy_graph_ir.functions == []
-    assert [arg.dim_names for arg in deferred._constraint_ir_args] == [
-        ("M", "K"), ("K", "N")]
+    with _concrete_signature(deferred):
+        assert deferred._legacy_graph_ir.functions == []
+        assert [arg.dim_names for arg in deferred._constraint_ir_args] == [
+            ("M", "K"), ("K", "N")]
     with pytest.raises(TesseraConstraintError, match="Inconsistent binding for dim 'K'"):
         deferred(np.ones((4, 8), np.float32), np.ones((16, 4), np.float32))
 

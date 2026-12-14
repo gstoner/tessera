@@ -24,9 +24,9 @@ class TestWarpSpecializationPreconditions:
     def test_flash_attn_ir_has_effect_attr(self):
         """WarpSpecializationPass expects tessera.effect on the func."""
         @tessera.jit(target=GPUTargetProfile(isa=ISA.SM_90))
-        def fn(Q: tessera.Tensor["B", "S", "D"],
-               K: tessera.Tensor["B", "S", "D"],
-               V: tessera.Tensor["B", "S", "D"]):
+        def fn(Q: tessera.Tensor["B", "S", "D", "fp32"],
+               K: tessera.Tensor["B", "S", "D", "fp32"],
+               V: tessera.Tensor["B", "S", "D", "fp32"]):
             return tessera.ops.flash_attn(Q, K, V)
 
         ir = fn.graph_ir.to_mlir()
@@ -35,9 +35,9 @@ class TestWarpSpecializationPreconditions:
     def test_flash_attn_ir_has_function_args(self):
         """The pass needs %Q, %K, %V as named args in the function."""
         @tessera.jit(target=GPUTargetProfile(isa=ISA.SM_90))
-        def attn_fn(Q: tessera.Tensor["B", "S", "D"],
-                    K: tessera.Tensor["B", "S", "D"],
-                    V: tessera.Tensor["B", "S", "D"]):
+        def attn_fn(Q: tessera.Tensor["B", "S", "D", "fp32"],
+                    K: tessera.Tensor["B", "S", "D", "fp32"],
+                    V: tessera.Tensor["B", "S", "D", "fp32"]):
             return tessera.ops.flash_attn(Q, K, V)
 
         ir = attn_fn.graph_ir.to_mlir()

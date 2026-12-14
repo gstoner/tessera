@@ -5011,9 +5011,6 @@ def _normalize_axes(value: Any, rank: int, *, opname: str) -> list[int]:
 
 def _parse_mlir_tensor_type(text: str) -> IRType:
     match = re.fullmatch(r"tensor<(.+)x([^x<>]+)>", text or "")
-    if not match:
-        return IRType(text or "tensor<*x?>")
-    shape_text, dtype_text = match.groups()
     reverse_dtype = {
         "f64": "fp64",
         "f32": "fp32",
@@ -5039,6 +5036,16 @@ def _parse_mlir_tensor_type(text: str) -> IRType:
         "i1": "bool",
         "?": None,
     }
+    if not match:
+        # A rank-0 tensor (`tensor<f32>`) has no `x` separator, so the shaped
+        # pattern does not match it. Read the element type alone, and only a
+        # known spelling; anything else stays an opaque type as before.
+        scalar = re.fullmatch(r"tensor<([^x<>]+)>", text or "")
+        if scalar is not None and scalar.group(1) in reverse_dtype \
+                and scalar.group(1) != "?":
+            return tensor_ir_type((), reverse_dtype[scalar.group(1)])
+        return IRType(text or "tensor<*x?>")
+    shape_text, dtype_text = match.groups()
     # Extended MLIR float spellings such as `xf8E4M3FN` start with the same
     # `x` separator used between shape dimensions, so the simple regex above
     # sees `tensor<2x3xxf8E4M3FN>` as shape `2x3x` plus dtype `f8E4M3FN`.

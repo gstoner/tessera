@@ -28,9 +28,9 @@ import tessera as ts
 
 @ts.jit
 def fused_add_relu(
-    x: ts.Tensor["B", "D"],
-    y: ts.Tensor["B", "D"],
-) -> ts.Tensor["B", "D"]:
+    x: ts.Tensor["B", "D", "fp32"],
+    y: ts.Tensor["B", "D", "fp32"],
+) -> ts.Tensor["B", "D", "fp32"]:
     """Elementwise add followed by ReLU."""
     return ts.ops.relu(ts.ops.add(x, y))
 
@@ -112,7 +112,7 @@ def main() -> None:
     # ──────────────────────────────────────────────────────────
     print("\n[5] Notebook-safe construction via ts.from_text(...):")
     fn = ts.from_text("""
-        def gelu_then_norm(x: ts.Tensor["B", "D"]):
+        def gelu_then_norm(x: ts.Tensor["B", "D", "fp32"]):
             return ts.ops.layer_norm(ts.ops.gelu(x))
     """)
     print(fn.explain())

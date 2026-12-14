@@ -46,16 +46,16 @@ def _x() -> np.ndarray:
     return np.array([-1.0, 2.0, 0.5, -3.0], dtype=np.float32)
 
 
-def _relu_then_numpy_exp(x: Tensor["N"]):
+def _relu_then_numpy_exp(x: Tensor["N", "fp32"]):
     y = tessera.ops.relu(x)
     return np.exp(y)
 
 
-def _catalogued_only(x: Tensor["N"]):
+def _catalogued_only(x: Tensor["N", "fp32"]):
     return tessera.ops.relu(x)
 
 
-def _uninvoked_helper(x: Tensor["N"]):
+def _uninvoked_helper(x: Tensor["N", "fp32"]):
     def unused(a):
         return np.exp(a)
     return tessera.ops.relu(x)
@@ -184,7 +184,7 @@ def test_an_input_refusal_during_trace_is_not_swallowed_by_the_decline(monkeypat
     namespace = {"tessera": tessera, "np": np}
     # Declared signature, so the dropped call is readable before a call
     # (JIT_UNSPECIALIZED_SIGNATURE otherwise).
-    source = _UFUNC_SOURCE.replace("def f(x):", 'def f(x: tessera.Tensor["N"]):')
+    source = _UFUNC_SOURCE.replace("def f(x):", 'def f(x: tessera.Tensor["N", "fp32"]):')
     exec(source, namespace)  # noqa: S102 -- literal test source
     fn = tessera.jit(target="rocm_gfx1151", source=source)(namespace["f"])
     assert fn.graph_ir.frontend_unlowered_calls == ["np.exp"]
@@ -208,18 +208,18 @@ def test_an_input_refusal_during_trace_is_not_swallowed_by_the_decline(monkeypat
 _EFFECT_LOG: list = []
 
 
-def _logs_then_relu(x: Tensor["N"]):
+def _logs_then_relu(x: Tensor["N", "fp32"]):
     _EFFECT_LOG.append(1)
     return tessera.ops.relu(x)
 
 
-def _declares_then_relu(x: Tensor["N"]):
+def _declares_then_relu(x: Tensor["N", "fp32"]):
     """A docstring is an expression statement too; it is not a call."""
     tessera.require(tessera.constraint.Divisible("N", 4))
     return tessera.ops.relu(x)
 
 
-def _catalogued_statement_then_relu(x: Tensor["N"]):
+def _catalogued_statement_then_relu(x: Tensor["N", "fp32"]):
     tessera.ops.relu(x)
     return tessera.ops.relu(x)
 
@@ -279,17 +279,17 @@ def _helper_that_logs(x):
     return tessera.ops.relu(x)
 
 
-def _calls_a_logging_helper(x: Tensor["N"]):
+def _calls_a_logging_helper(x: Tensor["N", "fp32"]):
     return _helper_that_logs(x)
 
 
-def _numpy_value_and_pure_builtin_statement(x: Tensor["N"]):
+def _numpy_value_and_pure_builtin_statement(x: Tensor["N", "fp32"]):
     scale = np.float32(0.5)
     len(x)
     return tessera.ops.mul(x, scale)
 
 
-def _uninvoked_logging_def(x: Tensor["N"]):
+def _uninvoked_logging_def(x: Tensor["N", "fp32"]):
     def never(y):
         print(y)
     return tessera.ops.relu(x)

@@ -3,8 +3,49 @@ audit_role: plan
 plan_state: landing
 owner: NVIDIA backend
 target: nvidia_sm120
-last_updated: 2026-12-10
+last_updated: 2026-12-14
 ---
+## E2E-REAL-6F-rank-dtype-less-2026-12-13 — a tensor annotation without a rank or dtype declares nothing
+
+Owner: **E2E-REAL-6F**; sync `E2E-REAL-6F-rank-dtype-less-2026-12-13`; log: [2026-12-13 entry](../../compiler/INTEGRATED_COMPILER_LOG.md#2026-12-13--e2e-real-6f-a-tensor-annotation-without-a-rank-or-dtype-declares-nothing).
+
+Shared contract changed: a `@jit` parameter whose tensor annotation has no rank (`ts.f32`, bare `Tensor`) or no dtype (`Tensor["B", "D"]`) is undeclared, like an unannotated one, so a read of the compiled form before a call refuses with `JIT_UNSPECIALIZED_SIGNATURE` instead of returning an AST module over `?` types. Rank-0 annotations (`ts.f32[()]`, `"tensor<f32>"`) stay declared. Reading after a call, `fn.specialize(*examples)` or `fn.for_signature(*examples)` gives the compiled form.
+
+Outcome: **parity validated on sm_120 (RTX 5070, The-Super-Bear)** -- full-order `tests/device/nvidia` fails the identical 520 node IDs as main 6b487c95b (pre-existing, mostly order-dependent); no NVIDIA lowering changed. Device scripts that read a compiled form before a call on a dtype-less signature now refuse; annotate or call first.
+
+## CUDA-13.5-PIN-2026-12-13 — toolchain pins move to CUDA 13.5 / PTX ISA 9.5 / driver 621.47; sm_120 corpus re-measured
+
+Owner: toolchain pins (`compiler/gpu_target.py`, `cmake/TesseraToolchainPins.cmake`,
+`AdapterVersionPin.h`); sync `CUDA-13.5-PIN-2026-12-13`.
+
+The-Super-Bear moved to CUDA 13.5.1 (nvcc V13.5.79, PTX `.version 9.5`) and
+Windows driver 621.47. That driver reports `cuDriverGetVersion` 13050, and its
+JIT accepts PTX ≤ 9.5 and refuses 9.6 with rc 222. So the toolkit pin and the
+driver-JIT pin agree again (9.5 / 9.5). The two are still pinned separately,
+because the 13.4 / 610.88 split (9.4 toolkit, 9.3 JIT) showed they can diverge.
+The pins, their drift tests, the pipeline description strings and
+`validate_nvcc_compile.py`'s minimum move together.
+
+Evidence (The-Super-Bear, RTX 5070, worktree at `035ec70aa`, both trees
+reconfigured and rebuilt against 13.5):
+
+- Unit sweep: 33,064 passed, 8,432 skipped, 0 failed.
+- `tests/device/nvidia`: 520 failed, 6031 passed, 59 skipped. `main` on CUDA
+  13.4 trees with the same driver fails the identical 520, none only on one
+  side. So none of them is attributed to this change. They are pre-existing,
+  mostly order-dependent, and **open, not investigated here.**
+- All 108 `nvidia:sm_120` autotune rows were re-measured, not re-stamped
+  (Decision #11). There are 13 winner changes, 93 selector-eligible rows, and
+  the reproducibility and identity checks are green:
+  [`autotune_corpus_rerecord_sm120_cuda135_20261213/`](../../../../benchmarks/baselines/autotune_corpus_rerecord_sm120_cuda135_20261213/README.md).
+
+Not done: the route-resource manifest (Nsight Compute launch facts) was not
+re-captured under 13.5. It is not toolchain-keyed, and its entries are 13.4-era
+captures.
+
+Sibling outcomes: ROCm, Apple, x86 — not applicable (NVIDIA toolchain pins
+only; the 16 `rocm:gfx1151` corpus rows are byte-identical).
+
 ## NVIDIA-BENCH-COMPILER-RESOLVE-2026-12-10 — sm_120 attention harnesses resolve tessera-opt instead of reading a raw env var
 
 Owner: NVIDIA device harnesses (`tests/_support/nvidia.py`,

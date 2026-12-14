@@ -74,10 +74,10 @@ from tessera.compiler.attn_lower import FlashAttnLoweringConfig
     attn_config=FlashAttnLoweringConfig(tile_q=64, tile_kv=64, pipeline_stages=2),
 )
 def flash_attn_fwd(
-    Q: tessera.Tensor["B", "H", "S", "D"],
-    K: tessera.Tensor["B", "H", "S", "D"],
-    V: tessera.Tensor["B", "H", "S", "D"],
-) -> tessera.Tensor["B", "H", "S", "D"]:
+    Q: tessera.Tensor["B", "H", "S", "D", "bf16"],
+    K: tessera.Tensor["B", "H", "S", "D", "bf16"],
+    V: tessera.Tensor["B", "H", "S", "D", "bf16"],
+) -> tessera.Tensor["B", "H", "S", "D", "bf16"]:
     tessera.require(tessera.constraint.Divisible("D", 64))
     return tessera.ops.flash_attn(Q, K, V, causal=True)
 

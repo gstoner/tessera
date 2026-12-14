@@ -34,7 +34,7 @@ def _declared_mlp():
     # unannotated program has no decoration plan before a call
     # (JIT_UNSPECIALIZED_SIGNATURE).
     @tessera.jit
-    def mlp(x: tessera.Tensor["N", 8], w: tessera.Tensor[8, 3]):
+    def mlp(x: tessera.Tensor["N", 8, "fp32"], w: tessera.Tensor[8, 3, "fp32"]):
         return tessera.ops.relu(tessera.ops.matmul(x, w))
 
     return mlp

@@ -34,10 +34,10 @@ class TestCUDA13ToolchainPin:
             TESSERA_TARGET_PTX_ISA,
             TESSERA_TARGET_NCCL_MIN,
         )
-        assert TESSERA_TARGET_CUDA_TOOLKIT == "13.4"   # measured on The-Super-Bear 2026-09-15
+        assert TESSERA_TARGET_CUDA_TOOLKIT == "13.5"   # measured on The-Super-Bear 2026-12-13
         # Driver pin should be a dotted version string like 610.43.02 etc.
         assert "." in TESSERA_TARGET_CUDA_DRIVER_MIN
-        assert TESSERA_TARGET_PTX_ISA == "9.4"        # `.version 9.4` from nvcc 13.4.59
+        assert TESSERA_TARGET_PTX_ISA == "9.5"        # `.version 9.5` from nvcc 13.5.79
         assert TESSERA_TARGET_NCCL_MIN == "2.22"   # floor stays 2.22 (13.3 bundles 2.30.7)
 
     def test_driver_jit_isa_is_pinned_separately_and_never_above_the_toolkit(self):
@@ -49,10 +49,11 @@ class TestCUDA13ToolchainPin:
             driver_jit_ptx_isa,
         )
         from tessera.compiler import ptx_emit
-        # Driver 610.88 answers cuDriverGetVersion 13030 and JITs at most 9.3
-        # (measured, The-Super-Bear 2026-09-17); the toolkit next to it is 13.4.
-        assert TESSERA_TARGET_CUDA_DRIVER_API == "13.3"
-        assert TESSERA_TARGET_DRIVER_JIT_PTX_ISA == "9.3"
+        # Driver 621.47 answers cuDriverGetVersion 13050 and JITs at most 9.5
+        # (measured, The-Super-Bear 2026-12-13); 610.88 had answered 13030 / 9.3
+        # beside toolkit 13.4, which is why the two are pinned separately.
+        assert TESSERA_TARGET_CUDA_DRIVER_API == "13.5"
+        assert TESSERA_TARGET_DRIVER_JIT_PTX_ISA == "9.5"
         assert _DRIVER_JIT_PTX_ISA_BY_CUDA[TESSERA_TARGET_CUDA_DRIVER_API] == TESSERA_TARGET_DRIVER_JIT_PTX_ISA
         version = tuple(int(p) for p in driver_jit_ptx_isa().split("."))
         assert version <= tuple(int(p) for p in TESSERA_TARGET_PTX_ISA.split("."))
@@ -174,8 +175,8 @@ class TestROCmToolchainPin:
             TESSERA_TARGET_HIP,
             TESSERA_TARGET_RCCL_MIN,
         )
-        assert TESSERA_TARGET_ROCM == "10.0"    # measured on both ROCm boxes 2026-09-15
-        assert TESSERA_TARGET_HIP == "7.15"
+        assert TESSERA_TARGET_ROCM == "10.2"    # measured on both ROCm boxes 2026-12-12
+        assert TESSERA_TARGET_HIP == "7.17"
         assert TESSERA_TARGET_RCCL_MIN == "2.22"
 
     def test_hipcc_arch_strings(self):

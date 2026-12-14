@@ -134,7 +134,7 @@ class TestJitIntegration:
         monkeypatch.setenv("TESSERA_DEBUG_DUMP_DIR", str(tmp_path))
 
         @ts.jit
-        def my_traced_fn(x: ts.Tensor["B", "D"]) -> ts.Tensor["B", "D"]:
+        def my_traced_fn(x: ts.Tensor["B", "D", "fp32"]) -> ts.Tensor["B", "D"]:
             return ts.ops.add(x, x)
 
         # Force runtime artifact materialization
@@ -152,7 +152,7 @@ class TestJitIntegration:
         monkeypatch.setenv("TESSERA_DEBUG_DUMP_DIR", str(tmp_path))
 
         @ts.jit
-        def silent_fn(x: ts.Tensor["B", "D"]) -> ts.Tensor["B", "D"]:
+        def silent_fn(x: ts.Tensor["B", "D", "fp32"]) -> ts.Tensor["B", "D"]:
             return ts.ops.add(x, x)
 
         silent_fn.runtime_artifact()

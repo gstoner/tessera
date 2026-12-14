@@ -18,8 +18,8 @@ in five minutes.
 - Python 3.10+
 - pip
 
-GPU artifact validation is pinned to **CUDA 13.4** (PTX ISA 9.4; the fleet's driver 610.88 JIT-compiles PTX ≤ 9.3, so driver-JIT'd kernels are stamped for the driver) for NVIDIA and
-**ROCm 10.0 / HIP 7.15** for AMD (measured on the fleet 2026-09-15). Native GPU
+GPU artifact validation is pinned to **CUDA 13.5** (PTX ISA 9.5; the fleet's driver 621.47 JIT-compiles PTX ≤ 9.5, and driver-JIT'd kernels are always stamped for the driver's ISA) for NVIDIA and
+**ROCm 10.2 / HIP 7.17** for AMD (measured on the fleet 2026-12-12). Native GPU
 execution is hardware-gated by target; all examples here run on CPU so no
 accelerator is needed to start.
 
@@ -29,7 +29,7 @@ accelerator is needed to start.
 |---|---|---|---|---|
 | Princess-Luna | Ryzen AI MAX+ 395 (Zen 5, AVX-512) + Radeon 8060S **gfx1151** | Ubuntu 26.04 under WSL2 | ROCm RDNA 3.5, x86 AVX-512 | primary compiler box; `ssh gstoner@192.168.1.157` |
 | Tajasarus | RX 9070 XT **gfx1201** (RDNA4) | Ubuntu 26.04 under WSL2 | ROCm RDNA4; **assertions-ON LLVM/MLIR 23.1.1** | `ssh angstorms@192.168.1.166`; set `TESSERA_ROCM_CHIP=gfx1201` |
-| The-Super-Bear | Threadripper 3970X (Zen 2, no AVX-512) + RTX 5070 **sm_120** | Ubuntu 26.04 under WSL2 | CUDA 13.4 | `ssh -p 5023 angstorms@192.168.1.39`; source `scripts/_nvidia_env.sh` |
+| The-Super-Bear | Threadripper 3970X (Zen 2, no AVX-512) + RTX 5070 **sm_120** | Ubuntu 26.04 under WSL2 | CUDA 13.5 | `ssh -p 5023 angstorms@192.168.1.39`; source `scripts/_nvidia_env.sh` |
 | Mac | M1 Max | macOS 27.0, Xcode 27.0, Metal 4.1 | Apple CPU + GPU | Apple backend only |
 
 Proof never transfers between boxes (gfx1151 and gfx1201 included). The WSL2
@@ -92,7 +92,7 @@ cmake -S . -B build -G Ninja \
 ninja -C build tessera-opt
 ```
 
-### Ubuntu 26.04 LTS — x86 + ROCm 10.0 backend
+### Ubuntu 26.04 LTS — x86 + ROCm 10.2 backend
 
 One script provisions matched LLVM/MLIR 23.1 from apt.llvm.org, the base build
 deps, and a project-local `.venv`. It needs `sudo` for the apt steps and is
@@ -105,8 +105,11 @@ source scripts/_rocm_env.sh
 ```
 
 Then configure + build the compiler with the ROCm Target IR backend (ROCm
-**10.0** at `/opt/rocm/core`; kernel execution needs the GPU visible in WSL as
-`/dev/dxg` — the build itself needs no GPU). `scripts/_rocm_env.sh` must be
+**10.2** at `/opt/rocm/core`; kernel execution needs the GPU visible in WSL as
+`/dev/dxg` — the build itself needs no GPU). Under WSL2, stock ROCm 10.2 builds
+but cannot run kernels on the fleet's AMD boxes: run with
+`ROCM_PATH` set to the root that `scripts/rocdxg/build_librocdxg_wsl.sh` makes
+(see `docs/audit/backend/rocm/ROCM_10_2_WSL2_ROOT_CAUSE.md` §11). `scripts/_rocm_env.sh` must be
 sourced before any device pytest: a bare shell has no `ld.lld` for hsaco
 serialization and binds `libamdhip64` against the wrong ROCm.
 
@@ -148,10 +151,12 @@ import tessera
 import numpy as np
 
 @tessera.jit
-def add_one(x: tessera.Tensor["B", "D"]):
+def add_one(x: tessera.Tensor["B", "D", "fp32"]):
     return tessera.ops.gelu(x)
 
-# Inspect the emitted Graph IR
+# Inspect the emitted Graph IR. Reading it before a call needs a rank and a
+# dtype on every tensor parameter; without them, call the function first or
+# use add_one.specialize(example_x).
 print(add_one.graph_ir.to_mlir())
 ```
 

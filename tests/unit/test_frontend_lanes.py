@@ -133,7 +133,7 @@ class TestPublicNamespaceShim:
 class TestExplainLane:
     def test_default_lane_is_tessera_jit(self) -> None:
         @tessera.jit
-        def f(x: tessera.Tensor["B"], y: tessera.Tensor["B"]):
+        def f(x: tessera.Tensor["B", "fp32"], y: tessera.Tensor["B", "fp32"]):
             return tessera.ops.add(x, y)
 
         ex = f.explain()
@@ -141,7 +141,7 @@ class TestExplainLane:
 
     def test_lane_appears_in_as_dict(self) -> None:
         @tessera.jit
-        def f(x: tessera.Tensor["B"], y: tessera.Tensor["B"]):
+        def f(x: tessera.Tensor["B", "fp32"], y: tessera.Tensor["B", "fp32"]):
             return tessera.ops.add(x, y)
 
         d = f.explain().as_dict()
@@ -153,7 +153,7 @@ class TestExplainLane:
         would just be noise.  Non-default lanes get the bracket."""
 
         @tessera.jit
-        def f(x: tessera.Tensor["B"], y: tessera.Tensor["B"]):
+        def f(x: tessera.Tensor["B", "fp32"], y: tessera.Tensor["B", "fp32"]):
             return tessera.ops.add(x, y)
 
         text = str(f.explain())

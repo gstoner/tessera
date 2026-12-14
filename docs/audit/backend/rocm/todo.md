@@ -1,9 +1,75 @@
 ---
-last_updated: 2026-12-10
+last_updated: 2026-12-14
 audit_role: plan
 plan_state: landing
 scope: ROCm backend implementation and exact-device proof
 ---
+## E2E-REAL-6F-rank-dtype-less-2026-12-13 — a tensor annotation without a rank or dtype declares nothing
+
+Owner: **E2E-REAL-6F**; sync `E2E-REAL-6F-rank-dtype-less-2026-12-13`; log: [2026-12-13 entry](../../compiler/INTEGRATED_COMPILER_LOG.md#2026-12-13--e2e-real-6f-a-tensor-annotation-without-a-rank-or-dtype-declares-nothing).
+
+Shared contract changed: a `@jit` parameter whose tensor annotation has no rank (`ts.f32`, bare `Tensor`) or no dtype (`Tensor["B", "D"]`) is undeclared, like an unannotated one, so a read of the compiled form before a call refuses with `JIT_UNSPECIALIZED_SIGNATURE` instead of returning an AST module over `?` types. Rank-0 annotations (`ts.f32[()]`, `"tensor<f32>"`) stay declared. Reading after a call, `fn.specialize(*examples)` or `fn.for_signature(*examples)` gives the compiled form.
+
+Outcome: **parity validated on gfx1151 (Princess-Luna) and gfx1201 (Tajasarus), both under ROCm 10.0** -- evidence is per-arch and does not transfer. One gfx1201 test was retyped fp16 because gfx1201 admits `flash_attn` only in fp16/bf16; the 6 remaining gfx1201 device failures also fail on main 6b487c95b.
+
+## ROCM-10.2-WSL-ROCDXG-2026-12-13 — fleet moves to ROCm 10.2 through a source-built librocdxg
+
+Owner: fleet toolchain (`scripts/rocdxg/build_librocdxg_wsl.sh`,
+`cmake/TesseraToolchainPins.cmake`, `compiler/rocm_target.py`); sync
+`ROCM-10.2-WSL-ROCDXG-2026-12-13`.
+
+Shared contract changed: the toolchain pins move from ROCm 10.0 / HIP 7.15 to
+**ROCm 10.2 / HIP 7.17**. That changes every ROCm autotune key, so 10.0 rows go
+stale as Decision #11 intends. No lowering, ABI, dtype, diagnostic or
+numerical-policy contract moved.
+
+Why:
+
+- Stock 10.2 cannot run kernels under WSL2 on either AMD box. Both defects are
+  in librocdxg: a fence-ordinal wait on gfx1151, and host memory mapped only on
+  the first adapter on gfx1201.
+- Both fixes exist upstream but have not shipped.
+- The fleet therefore runs `ROCM_PATH=~/rocdxg-up/root102fix`: the stock 10.2
+  runtime with librocdxg rebuilt from `therock-10.2` plus
+  `scripts/rocdxg/patches/`.
+
+Root cause and evidence: `ROCM_10_2_WSL2_ROOT_CAUSE.md` (§11 is the
+resolution).
+
+Validation at main `6b487c95b`, full `tests/unit -m "not slow"`. Build trees
+were configured with 10.0; the run used the 10.2 runtime and the new
+librocdxg.
+
+- **Princess-Luna (gfx1151): 35,981 passed / 0 failed**, the same as 10.0.
+- **Tajasarus (gfx1201): 36,923 passed / 4 failed.** All 4 were env settings,
+  now set in that box's `env.sh` (`TESSERA_MLIR_OPT`,
+  `HCC_AMDGPU_TARGET=gfx1201`, `HIP_VISIBLE_DEVICES=1`). They pass with it.
+
+The evidence is per device: gfx1151 results say nothing about gfx1201, and the
+reverse also holds.
+
+The 16 committed `rocm:gfx1151` autotune rows went stale with the pin, as
+Decision #11 intends. They were re-measured on Princess-Luna in a clean tree
+configured against the 10.2 pins:
+
+- winners are unchanged except one unseparated paged-KV row, which is not
+  served either way;
+- details: `benchmarks/baselines/autotune_corpus_rerecord_20261213/README.md`.
+
+That configure and build (rc 0) is the first tree built against 10.2's own
+hipcc.
+
+Not done:
+
+- No full sweep has been run in a 10.2-configured tree; the sweeps above used
+  10.0-built trees.
+- Exact-device proof packets recorded under 10.0 keep their 10.0 label.
+- `rocprofv3` now records traces, counters and ATT on both boxes (§11.4), but
+  no Tessera lane consumes them yet.
+
+Sibling outcomes: NVIDIA, Apple and x86 are **not applicable**. This changes
+only the AMD toolkit and its WSL bridge.
+
 ## CONFORMANCE-HOST-PIN-2026-12-10 — the conformance dashboard's generic columns no longer follow the host's chip pin
 
 Owner: audit generator (`compiler/conformance_matrix.py`,

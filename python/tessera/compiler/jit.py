@@ -337,7 +337,9 @@ def _ast_derived_field(name: str) -> property:
 # only for an owner listed here (``__call__``, ``_trace_frontend_capture``,
 # ``specialize``); any other reader is refused with
 # ``JIT_UNSPECIALIZED_SIGNATURE``. Keyed by owner identity, so a call of one
-# program does not license a pre-call read of another inside it.
+# program does not license a pre-call read of another inside it. "Unannotated"
+# here includes a tensor annotation with no rank or dtype
+# (``_undeclared_parameter_reasons``).
 _CONCRETE_SIGNATURE_OWNERS: "contextvars.ContextVar[frozenset[int]]" = (
     contextvars.ContextVar("tessera_jit_concrete_signature", default=frozenset()))
 
@@ -369,12 +371,70 @@ def _holds_concrete_signature(method: Callable) -> Callable:
 
 
 def _undeclared_parameters(fn: Callable) -> Tuple[str, ...]:
-    """Parameters of ``fn`` with no annotation, in signature order.
+    """Parameters of ``fn`` whose types a call must supply, in signature order.
 
-    An annotation of any kind declares the parameter: a tensor annotation
-    gives the trace its rank and dtype, and a non-tensor one (a cache handle,
-    a scalar) declares an argument the tracer cannot take, for which the AST
-    candidate remains the program's declared front end.
+    See ``_undeclared_parameter_reasons``; this is its names alone.
+    """
+    return tuple(name for name, _ in _undeclared_parameter_reasons(fn))
+
+
+def _tensor_annotation_gap(annotation: Any) -> Optional[str]:
+    """Why a Tessera tensor annotation does not type its argument, or ``None``.
+
+    Only a Tessera tensor annotation is judged here: the ``Tensor`` class and
+    its subscriptions, a dtype shorthand (``ts.f32``, ``ts.bf16["M", "K"]``) and
+    an MLIR ``"tensor<...>"`` string. Their type comes from
+    ``graph_ir._annotation_to_ir_type`` -- the rule ``_abstract_trace_specs``
+    reads -- and the gap is a missing rank (``tensor<*x?>``) or dtype
+    (``tensor<?x?x?>``). A full rank and dtype with a layout is declared: the
+    layout is a fact the trace does not carry, not a type a call supplies.
+    Any other annotation (a scalar, a handle, a ``Region``) is not a tensor
+    annotation and returns ``None``.
+    """
+    from tessera.compiler.graph_ir import _annotation_to_ir_type
+    is_tensor = False
+    if isinstance(annotation, str):
+        text = annotation.strip()
+        if len(text) >= 2 and text[0] in "\"'" and text[-1] == text[0]:
+            text = text[1:-1].strip()
+        is_tensor = text.startswith("tensor<")
+    else:
+        try:
+            from tessera import _DtypeAnnotation
+            from tessera.core import Tensor as _TesseraTensor
+        except Exception:  # pragma: no cover - partial import during bootstrap
+            return None
+        if isinstance(annotation, _DtypeAnnotation):
+            is_tensor = True
+        elif isinstance(annotation, type):
+            is_tensor = issubclass(annotation, (_TesseraTensor, _DtypeAnnotation))
+    if not is_tensor:
+        return None
+    try:
+        ir_type = _annotation_to_ir_type(annotation)
+    except Exception:
+        return "no rank"
+    shape = ir_type.shape
+    # ``()`` is a known rank of zero (``ts.f32[()]``, ``Tensor["fp32"]``), not
+    # a missing one: only the unranked ``*`` form leaves the rank to a call.
+    if "*" in shape:
+        return "no rank"
+    if ir_type.dtype is None:
+        return "no dtype"
+    return None
+
+
+def _undeclared_parameter_reasons(fn: Callable) -> Tuple[Tuple[str, str], ...]:
+    """``(name, reason)`` for each parameter a call must type, in order.
+
+    A parameter is undeclared when it has no annotation, or when its
+    annotation is a Tessera tensor annotation without a rank or a dtype
+    (``x: Tensor["B", "D"]``, ``x: ts.f32``): the trace needs both, so such a
+    program has no typed module until a call supplies them, exactly like an
+    unannotated one (E2E-REAL-6F). Any other annotation declares the
+    parameter: a scalar or handle annotation declares an argument the tracer
+    cannot take, for which the AST candidate remains the program's declared
+    front end. Reasons: ``"no annotation"``, ``"no rank"``, ``"no dtype"``.
     """
     try:
         signature = inspect.signature(fn)
@@ -385,16 +445,22 @@ def _undeclared_parameters(fn: Callable) -> Tuple[str, ...]:
         hints = typing.get_type_hints(fn)
     except Exception:
         hints = {}
-    def declared(name: str, annotation: Any) -> bool:
+
+    def resolve(name: str, annotation: Any) -> Tuple[bool, Any]:
+        """``(declared, resolved annotation)`` for one parameter."""
         if name in hints:
-            return True
+            return True, hints[name]
         if annotation is inspect.Parameter.empty:
-            return False
+            return False, None
         if isinstance(annotation, str):
             # A string annotation declares the parameter only if it resolves:
             # an unresolvable one (a name local to the defining scope under
             # ``from __future__ import annotations``) types nothing, and the
-            # AST candidate would lower it as an opaque tensor.
+            # AST candidate would lower it as an opaque tensor. An MLIR
+            # ``"tensor<...>"`` string is its own resolution.
+            text = annotation.strip().strip("\"'").strip()
+            if text.startswith(("tensor<", "!tessera.")):
+                return True, annotation
             value: Any = annotation
             for _ in range(3):  # a quoted annotation under future annotations nests
                 if not isinstance(value, str):
@@ -402,13 +468,22 @@ def _undeclared_parameters(fn: Callable) -> Tuple[str, ...]:
                 try:
                     value = eval(value, getattr(fn, "__globals__", {}), {})  # noqa: S307
                 except Exception:
-                    return False
-            return not isinstance(value, str)
-        return True
+                    return False, None
+            if isinstance(value, str):
+                return False, None
+            return True, value
+        return True, annotation
 
-    return tuple(
-        name for name, parameter in signature.parameters.items()
-        if not declared(name, parameter.annotation))
+    reasons: List[Tuple[str, str]] = []
+    for name, parameter in signature.parameters.items():
+        declared, annotation = resolve(name, parameter.annotation)
+        if not declared:
+            reasons.append((name, "no annotation"))
+            continue
+        gap = _tensor_annotation_gap(annotation)
+        if gap is not None:
+            reasons.append((name, gap))
+    return tuple(reasons)
 
 
 def _resolve_dispatch_via_package(value: "bool | str | None",
@@ -686,9 +761,16 @@ class JitFn:
 
     @property
     def recognized_package(self) -> Optional[Any]:
-        """The authorable `.mtlpackage` region recognized from the AST module."""
+        """The authorable `.mtlpackage` region recognized from the decoration's
+        module: the AST module, or the traced one when the decoration traced
+        (a fully typed signature), which builds no AST module at all."""
         if self._recognized_package_pending:
             module = self._legacy_graph_ir
+            if module is None:
+                try:
+                    module = self.graph_ir
+                except TesseraJitError:
+                    module = None
             self._recognized_package_pending = False
             if module is not None:
                 try:
@@ -1093,7 +1175,24 @@ class JitFn:
         shape. The authored package loads + dispatches through PK1-PK7 and is
         positionally bound (``fill_input_at`` / ``read_output_at``).
         """
-        rec = self.recognized_package
+        source: "JitFn" = self
+        if example_args is not None:
+            # Example operands type an undeclared signature: author from the
+            # program compiled for them (``for_signature``), as a call would,
+            # instead of reading the decoration's module, which has no
+            # compiled form before a call (JIT_UNSPECIALIZED_SIGNATURE).
+            # Shapes and the fp32 check come first, so an example that
+            # cannot be authored is declined without tracing.
+            example_args = tuple(example_args)
+            for a in example_args:
+                if getattr(a, "shape", None) is None:
+                    return None
+                dt = getattr(a, "dtype", None)
+                if dt is not None and "float32" not in str(dt) \
+                        and "f32" not in str(dt):
+                    return None  # authoring is fp32-only
+            source = self.for_signature(*example_args)
+        rec = source.recognized_package
         if rec is None:
             return None
 
@@ -1117,16 +1216,8 @@ class JitFn:
             return self._author_plan(static_plan, out_path)
 
         # Derive concrete shapes (+ fp32 check) from the example tensors.
-        shapes: List[Tuple[int, ...]] = []
-        for a in example_args:
-            sh = getattr(a, "shape", None)
-            if sh is None:
-                return None
-            dt = getattr(a, "dtype", None)
-            if dt is not None and "float32" not in str(dt) \
-                    and "f32" not in str(dt):
-                return None  # authoring is fp32-only
-            shapes.append(tuple(int(d) for d in sh))
+        shapes: List[Tuple[int, ...]] = [
+            tuple(int(d) for d in a.shape) for a in example_args]
 
         from .apple_package_author import plan_from_shapes
         plan = plan_from_shapes(rec, shapes)
@@ -1457,16 +1548,17 @@ class JitFn:
             return
         if self.__dict__.get("_post_call_trace_declined"):
             return  # a traced call happened and its trace is not re-derivable
-        undeclared = _undeclared_parameters(self._fn)
+        undeclared = _undeclared_parameter_reasons(self._fn)
         if not undeclared:
             return
         name = getattr(self._fn, "__name__", "<fn>")
+        listed = ", ".join(f"{p!r} ({why})" for p, why in undeclared)
         raise TesseraJitError(
-            f"[{JitDiagnosticCode.UNSPECIALIZED_SIGNATURE.value}] {name!r} has "
-            f"no annotation on {', '.join(repr(p) for p in undeclared)}, so its "
-            f"compiled form exists only for a concrete call: annotate the "
-            f"parameters, read it after calling {name}(...), or use "
-            f"{name}.specialize(*example_args)."
+            f"[{JitDiagnosticCode.UNSPECIALIZED_SIGNATURE.value}] {name!r} does "
+            f"not type {listed}, so its compiled form exists only for a "
+            f"concrete call: annotate the parameters with a rank and dtype "
+            f"(``ts.f32[\"M\", \"K\"]``), read it after calling {name}(...), "
+            f"or use {name}.specialize(*example_args)."
         )
 
     def specialize(self, *args: Any, **kwargs: Any) -> "JitFn":
@@ -1527,8 +1619,19 @@ class JitFn:
             target_kind=normalize_target_kind(self.target),
             cpu_tile=tile, deterministic=self.deterministic,
             seed=self.seed, constraints=self.constraints.constraints)
+        # Recognized from the specialized module exactly as decoration does
+        # for a typed apple_gpu signature, so ``emit_package`` can author
+        # from a specialization.
+        recognized_package = None
+        if normalize_target_kind(self.target) == "apple_gpu":
+            try:
+                from .apple_package_author import recognize_op
+                recognized_package = recognize_op(emission.module)
+            except Exception:
+                recognized_package = None
         specialized = JitFn(
             fn=self._fn, graph_ir=emission.module,
+            recognized_package=recognized_package,
             inferred_effect=self.inferred_effect,
             constraints=copy.deepcopy(self.constraints),
             deterministic=self.deterministic, seed=self.seed,

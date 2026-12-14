@@ -331,7 +331,7 @@ class TestGraphIRBuilder:
         # Annotated: decoration compiles a declared signature; an unannotated
         # one has no graph_ir before a call (JIT_UNSPECIALIZED_SIGNATURE).
         @tessera.jit
-        def simple(A: tessera.Tensor["M", "K"], B: tessera.Tensor["K", "N"]):
+        def simple(A: tessera.Tensor["M", "K", "fp32"], B: tessera.Tensor["K", "N", "fp32"]):
             return tessera.ops.gemm(A, B)
 
         ir = simple.graph_ir.to_mlir()
@@ -482,7 +482,7 @@ class TestGraphIRBuilder:
         # Annotated: decoration compiles a declared signature; an unannotated
         # one has no graph_ir before a call (JIT_UNSPECIALIZED_SIGNATURE).
         @tessera.jit
-        def bad_control(x: tessera.Tensor["N"]):
+        def bad_control(x: tessera.Tensor["N", "fp32"]):
             if x.sum() > 0:
                 return tessera.ops.relu(x)
             return x
@@ -589,7 +589,7 @@ class TestGraphIRBuilder:
         # Annotated: decoration compiles a declared signature; an unannotated
         # one has no graph_ir before a call (JIT_UNSPECIALIZED_SIGNATURE).
         @tessera.jit
-        def gemm_step(A: tessera.Tensor["M", "K"], B: tessera.Tensor["K", "N"], C: tessera.Tensor["M", "N"]):
+        def gemm_step(A: tessera.Tensor["M", "K", "fp32"], B: tessera.Tensor["K", "N", "fp32"], C: tessera.Tensor["M", "N", "fp32"]):
             C[:] = tessera.ops.gemm(A, B)
 
         ir = gemm_step.graph_ir.to_mlir()
@@ -599,7 +599,7 @@ class TestGraphIRBuilder:
         # Annotated: decoration compiles a declared signature; an unannotated
         # one has no graph_ir before a call (JIT_UNSPECIALIZED_SIGNATURE).
         @tessera.jit
-        def with_dropout(x: tessera.Tensor["M", "N"]):
+        def with_dropout(x: tessera.Tensor["M", "N", "fp32"]):
             return tessera.ops.dropout(x)
 
         ir = with_dropout.graph_ir.to_mlir()

@@ -230,3 +230,4 @@ AD/workload status excerpts are archived; they are not additional queues.
 ## Formal validation pilot
 
 - `LEAN_VALIDATION_PILOT_PLAN.md`: [scoped pilot plan](LEAN_VALIDATION_PILOT_PLAN.md) (`LEAN-PILOT-1`, proposed) — three Lean 4 theorems over ℝ/Nat (exp VJP rule, paged-KV slot map, softmax shift invariance) in `formal/lean/`, each anchored to the Tessera line it models and gated by `tests/unit/test_formal_lean_pilot.py`. Not a float or generated-code claim; go/no-go for wider use is in its §5. Global order remains in the integrated plan.
+- `X86_ISA_TIER_PLAN.md`: [scoped plan](X86_ISA_TIER_PLAN.md) (`X86-ISA-TIER-1`, open) — x86 ISA tiers (base → x86-64-v3 → v4 + extensions) through one tier-parameterized MLIR/LLVM generator (tessera-jit's pipeline), with the ISA level as a performance key and a semantic numerics key; slices T0–T6 and the adversarial review record. Global order remains in the integrated plan.

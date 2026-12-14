@@ -1,11 +1,39 @@
 ---
-last_updated: 2026-12-10
+last_updated: 2026-12-13
 audit_role: plan
 plan_state: open
 owner: x86 backend
 target: x86_avx512
 scope: x86 AVX-512 implementation/proof; AMX retired (superseded by ACE)
 ---
+## X86-ISA-TIER-1 — ISA tiers (base → v3 → v4) through one generated MLIR/LLVM lowering
+
+Owner: x86 backend / compiler foundation; sync `X86-ISA-TIER-2026-12-13`.
+Plan: [`docs/audit/compiler/X86_ISA_TIER_PLAN.md`](../../compiler/X86_ISA_TIER_PLAN.md)
+(state `open`; adversarially reviewed, findings in its §10).
+
+What is open: the executable lane accepts only `x86_64_base` (scalar,
+softmax/reduction) and `x86_64_avx512`; every family lowers to a hand-written
+AVX-512 C symbol; `zen5-avx512` is a hardcoded Schedule/Tile arch in 159
+places, including artifact identity; the Zen 2 host (Super-Bear, AVX2 only)
+has no tier between scalar and AVX-512. The plan makes the ISA level a
+performance-key attribute (`#tessera_x86.target<level, features>`), adds a
+semantic numerics key, adopts `tools/tessera-jit`'s linalg → vector → LLVM
+pipeline as the one tier-parameterized generator (Decision #31), keeps the C
+kernels as Tier-3 arbiter candidates (Decision #28), and lands Target IR ops
+only with producer and consumer (Decision #29). Slices T0–T6 with host routing
+are in the plan's §7.
+
+First slice (T0): configure Super-Bear's `build/` with
+`TESSERA_BUILD_X86_BACKEND=ON` and gate the x86 unit tests on the
+`tessera_x86` dialect being registered, so the ~670 Zen 2 failures recorded in
+the 2026-12-13 E2E-REAL-6F sweep reduce to a named, explained set.
+
+Sibling outcomes: ROCm, NVIDIA, Apple — **not applicable**; the tier model and
+numerics key are x86 Target IR contracts. The numerics-key idea (reduction
+order, contraction, transcendental id, denormal mode as a semantic key) may be
+worth reusing by other backends; that is a follow-up, not a claim.
+
 ## CONFORMANCE-HOST-PIN-2026-12-10 — the conformance dashboard's generic columns no longer follow the host's chip pin
 
 Owner: audit generator (`compiler/conformance_matrix.py`,

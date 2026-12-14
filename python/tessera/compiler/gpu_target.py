@@ -117,6 +117,10 @@ _TENSOR_CORE_DTYPES: dict[ISA, frozenset[str]] = {
 # ─────────────────────────────────────────────────────────────────────────────
 
 #: Target CUDA Toolkit release that Tessera's NVIDIA backend is built against.
+# Bumped 13.4 -> 13.5 on 2026-12-13 from MEASURED values on The-Super-Bear
+# (CUDA 13.5 Update 1): `nvcc --version` = release 13.5, V13.5.79;
+# `nvcc -arch=sm_120 -ptx` emits `.version 9.5`; Windows driver 621.47. The
+# per-SM feature readiness below was again NOT re-evaluated.
 # Bumped 13.3 -> 13.4 on 2026-09-15 from MEASURED values on the CUDA box
 # (The-Super-Bear, RTX 5070 sm_120, WSL2): `nvcc --version` = release 13.4,
 # V13.4.59; `nvcc -arch=sm_120 -ptx` emits `.version 9.4`; driver 610.88. As with
@@ -124,9 +128,9 @@ _TENSOR_CORE_DTYPES: dict[ISA, frozenset[str]] = {
 # per-SM ready/tba feature readiness below was NOT re-evaluated for 13.4.
 # DRIVER_MIN is the measured working driver, not NVIDIA's published floor for
 # 13.4 (which may be lower); a lower value needs the release notes as source.
-TESSERA_TARGET_CUDA_TOOLKIT: str = "13.4"
-TESSERA_TARGET_CUDA_DRIVER_MIN: str = "610.88"     # measured working driver for CUDA 13.4 (2026-09-15)
-TESSERA_TARGET_PTX_ISA: str = "9.4"                # PTX ISA emitted by nvcc 13.4.59
+TESSERA_TARGET_CUDA_TOOLKIT: str = "13.5"
+TESSERA_TARGET_CUDA_DRIVER_MIN: str = "621.47"     # measured working driver for CUDA 13.5 (2026-12-13)
+TESSERA_TARGET_PTX_ISA: str = "9.5"                # PTX ISA emitted by nvcc 13.5.79
 
 #: The CUDA release the *driver* on the CUDA box implements, and the PTX ISA its
 #: JIT accepts. These are not the toolkit's numbers, and the 2026-09-15 bump
@@ -138,8 +142,11 @@ TESSERA_TARGET_PTX_ISA: str = "9.4"                # PTX ISA emitted by nvcc 13.
 #: follow the driver, not the toolkit -- that was the sm_120 Lion lane's opaque
 #: rc=3 (docs/audit/backend/nvidia/todo.md, 2026-09-17). Measured on
 #: The-Super-Bear 2026-09-17.
-TESSERA_TARGET_CUDA_DRIVER_API: str = "13.3"        # cuDriverGetVersion 13030 on driver 610.88
-TESSERA_TARGET_DRIVER_JIT_PTX_ISA: str = "9.3"     # the newest `.version` that driver JIT-compiles
+#: 2026-12-13: driver 621.47 answers 13050 (CUDA 13.5) and JIT-compiles
+#: `.version 9.5` but refuses 9.6 (CUDA_ERROR_INVALID_PTX, rc 222), so toolkit
+#: and driver agree again. The split stays: a future driver can lag again.
+TESSERA_TARGET_CUDA_DRIVER_API: str = "13.5"        # cuDriverGetVersion 13050 on driver 621.47
+TESSERA_TARGET_DRIVER_JIT_PTX_ISA: str = "9.5"     # the newest `.version` that driver JIT-compiles
 
 #: CUDA driver API release -> the PTX ISA its JIT accepts (PTX ISA release
 #: notes, 13.x series). Only the releases this fleet has met are listed; an
@@ -148,6 +155,7 @@ TESSERA_TARGET_DRIVER_JIT_PTX_ISA: str = "9.3"     # the newest `.version` that 
 _DRIVER_JIT_PTX_ISA_BY_CUDA: dict[str, str] = {
     "12.8": "8.7", "12.9": "8.8",
     "13.0": "9.0", "13.1": "9.1", "13.2": "9.2", "13.3": "9.3", "13.4": "9.4",
+    "13.5": "9.5",
 }
 
 

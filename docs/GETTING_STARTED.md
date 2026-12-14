@@ -18,7 +18,7 @@ in five minutes.
 - Python 3.10+
 - pip
 
-GPU artifact validation is pinned to **CUDA 13.4** (PTX ISA 9.4; the fleet's driver 610.88 JIT-compiles PTX ≤ 9.3, so driver-JIT'd kernels are stamped for the driver) for NVIDIA and
+GPU artifact validation is pinned to **CUDA 13.5** (PTX ISA 9.5; the fleet's driver 621.47 JIT-compiles PTX ≤ 9.5, and driver-JIT'd kernels are always stamped for the driver's ISA) for NVIDIA and
 **ROCm 10.2 / HIP 7.17** for AMD (measured on the fleet 2026-12-12). Native GPU
 execution is hardware-gated by target; all examples here run on CPU so no
 accelerator is needed to start.
@@ -29,7 +29,7 @@ accelerator is needed to start.
 |---|---|---|---|---|
 | Princess-Luna | Ryzen AI MAX+ 395 (Zen 5, AVX-512) + Radeon 8060S **gfx1151** | Ubuntu 26.04 under WSL2 | ROCm RDNA 3.5, x86 AVX-512 | primary compiler box; `ssh gstoner@192.168.1.157` |
 | Tajasarus | RX 9070 XT **gfx1201** (RDNA4) | Ubuntu 26.04 under WSL2 | ROCm RDNA4; **assertions-ON LLVM/MLIR 23.1.1** | `ssh angstorms@192.168.1.166`; set `TESSERA_ROCM_CHIP=gfx1201` |
-| The-Super-Bear | Threadripper 3970X (Zen 2, no AVX-512) + RTX 5070 **sm_120** | Ubuntu 26.04 under WSL2 | CUDA 13.4 | `ssh -p 5023 angstorms@192.168.1.39`; source `scripts/_nvidia_env.sh` |
+| The-Super-Bear | Threadripper 3970X (Zen 2, no AVX-512) + RTX 5070 **sm_120** | Ubuntu 26.04 under WSL2 | CUDA 13.5 | `ssh -p 5023 angstorms@192.168.1.39`; source `scripts/_nvidia_env.sh` |
 | Mac | M1 Max | macOS 27.0, Xcode 27.0, Metal 4.1 | Apple CPU + GPU | Apple backend only |
 
 Proof never transfers between boxes (gfx1151 and gfx1201 included). The WSL2

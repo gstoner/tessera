@@ -1,7 +1,7 @@
 #pragma once
-// Pins bumped to measured fleet toolchains: CUDA 13.4 / PTX ISA 9.4 / driver
-// 610.88 (The-Super-Bear, 2026-09-15); ROCm 10.2 / HIP 7.17 (Princess-Luna,
-// Tajasarus, 2026-12-12).
+// Pins track measured fleet toolchains: CUDA 13.5 / PTX ISA 9.5 / driver 621.47
+// (The-Super-Bear, 2026-12-13); ROCm 10.2 / HIP 7.17 (Princess-Luna, Tajasarus,
+// 2026-12-12).
 // Drift-gated against gpu_target.py / rocm_target.py / TesseraToolchainPins.cmake.
 //===- AdapterVersionPin.h - NCCL 2.22 / RCCL 2.22 version pin ----------===//
 //
@@ -30,8 +30,8 @@
 
 // Toolchain pins matching docs/backends/nvidia/kernel-inventory.md +
 // docs/backends/rocm/kernel-inventory.md.
-#define TESSERA_TARGET_CUDA_TOOLKIT "13.4"
-#define TESSERA_TARGET_PTX_ISA      "9.4"
+#define TESSERA_TARGET_CUDA_TOOLKIT "13.5"
+#define TESSERA_TARGET_PTX_ISA      "9.5"
 #define TESSERA_TARGET_ROCM         "10.2"
 #define TESSERA_TARGET_HIP          "7.17"
 

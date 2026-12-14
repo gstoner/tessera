@@ -1,13 +1,13 @@
 {
   "schema": "tessera.nvidia.autotune-reproducibility.v1",
   "device": "nvidia:sm_120",
-  "compiler_fingerprint": "sha256:7104ec89a16d4e6e2df59d253c88aeeb98d53bf0e72506e2307b1d86797eb754",
+  "compiler_fingerprint": "sha256:b8f23474401c25aaa5213fbcca5f818df081422d17bdbd76618e21517142733c",
   "kernel_cache_reproducible": true,
   "builds": [
     {
       "run": 1,
-      "cold_compile_ms": 1440.414243,
-      "warm_cache_lookup_ms": 0.113612,
+      "cold_compile_ms": 1522.719875,
+      "warm_cache_lookup_ms": 0.122111,
       "cache_hits": 1,
       "cache_misses": 1,
       "kernel_cache_key": "4c012d009bf26b2304362b19655fa5befd5c00870c54d05036cf207ea3464d55",
@@ -15,16 +15,16 @@
     },
     {
       "run": 2,
-      "cold_compile_ms": 1599.430639,
-      "warm_cache_lookup_ms": 0.099822,
+      "cold_compile_ms": 1527.286305,
+      "warm_cache_lookup_ms": 0.116261,
       "cache_hits": 1,
       "cache_misses": 1,
       "kernel_cache_key": "4c012d009bf26b2304362b19655fa5befd5c00870c54d05036cf207ea3464d55",
       "artifact_present": true
     }
   ],
-  "strict_records_considered": 92,
-  "strict_records_admitted": 92,
+  "strict_records_considered": 93,
+  "strict_records_admitted": 93,
   "stale_rejections": {
     "device": true,
     "timing": true,

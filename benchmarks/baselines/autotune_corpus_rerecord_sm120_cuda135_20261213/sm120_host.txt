@@ -1,0 +1,9 @@
+HEAD 035ec70aa080629012603145c38b9c32c03f4405 dirty=1
+build/: ninja: no work to do.
+build-nvidia-cuda/: ninja: no work to do.
+nvcc: Cuda compilation tools, release 13.5, V13.5.79 Build cuda_13.5.r13.5/compiler.39514324_0 
+driver: NVIDIA GeForce RTX 5070, 621.47
+gemm /home/angstorms/programming/tessera-wt-cuda135/build/src/compiler/codegen/tessera_gpu_backend_NVIDIA/runtime/cuda/libtessera_nvidia_gemm.so sha256:198b85b39049ca92884df8628b764441b4340a3113dac3486552626e2ac7fbd0
+ptx bridge /home/angstorms/programming/tessera-wt-cuda135/build-nvidia-cuda/src/compiler/codegen/tessera_gpu_backend_NVIDIA/runtime/cuda/libtessera_nvidia_ptx_launch.so sha256:f72cf1b4ebeba1c8f8ccddff2be326606cb0e1af60bb144a80660edccc816585
+toolchain: sha256:e707a9f42b0c68077ca3bf5ccedd530be84c963e1c2d7ddb66481300044e4988 {'cuda_driver_api': '13.5', 'cuda_driver_min': '621.47', 'cuda_toolkit': '13.5', 'driver_jit_ptx_isa': '9.5', 'llvm_mlir': '23.1.1', 'ptx_isa': '9.5'}
+compute apps before recording: 0

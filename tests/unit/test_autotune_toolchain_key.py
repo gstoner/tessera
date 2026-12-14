@@ -261,7 +261,12 @@ def test_put_never_resurrects_a_stale_row():
     assert cache.get(key) is None
     assert key in cache.stale_records()
     saved = {AT._key_from_json(r): r for r in cache.to_dict()["records"]}
-    assert "toolchain_digest" not in saved[key].get("evidence", {})
+    # Saved as it was loaded, never re-stamped with the current toolchain: a
+    # row from before identities carries no digest, and a row measured under
+    # an earlier pin (e.g. ROCm 10.0 after the 10.2 bump) keeps its own.
+    saved_digest = saved[key].get("evidence", {}).get("toolchain_digest")
+    assert saved_digest == (record.evidence or {}).get("toolchain_digest")
+    assert saved_digest != TI.toolchain_identity(key[1]).digest
 
 
 def test_identity_less_record_needs_an_explicit_fresh_measurement():

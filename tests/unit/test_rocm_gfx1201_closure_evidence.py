@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 
 import pytest
 
@@ -16,6 +17,7 @@ from benchmarks.rocm.record_gfx1201_scheduled_closure import (
     _validate_build_versions,
 )
 from tessera.compiler.rocm_exact_device_proofs import GFX1201_SCHEDULED_SUITE_PROOF
+from tessera.compiler.rocm_target import TESSERA_TARGET_HIP, TESSERA_TARGET_ROCM
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -59,38 +61,60 @@ def test_gfx1201_committed_closure_packet_matches_registry() -> None:
     )
 
 
+# A new proof is recorded against the CURRENT toolchain pins, so these cases
+# derive their versions from rocm_target instead of hardcoding one release.
+# Committed packets keep the label of the toolchain that produced them.
+_ROCM = TESSERA_TARGET_ROCM
+_HIP = TESSERA_TARGET_HIP
+_BUILD = f"llvm23.1.1+rocm{_ROCM}+gfx1201"
+_HIPCC = f"HIP version: {_HIP}.26434-0000000"
+_RELEASE = f"{_ROCM}.0"
+
+
 def test_gfx1201_proof_build_versions_are_parsed_and_validated() -> None:
     versions = _validate_build_versions(
-        "llvm23.1.1+rocm10.0+gfx1201",
+        _BUILD,
         compiler_output="LLVM version 23.1.1\nOptimized build",
-        hipcc_output="HIP version: 7.15.26333-0000000",
-        rocm_release="10.0.0",
+        hipcc_output=_HIPCC,
+        rocm_release=_RELEASE,
     )
     assert versions["llvm"] == "23.1.1"
-    assert versions["rocm"] == "10.0.0"
-    assert versions["hip"] == "7.15.26333"
+    assert versions["rocm"] == _RELEASE
+    assert versions["hip"] == f"{_HIP}.26434"
 
 
 def test_gfx1201_proof_build_rejects_mislabeled_toolchain() -> None:
     with pytest.raises(RuntimeError, match="requires LLVM 23.1.1; observed 23.0.0"):
         _validate_build_versions(
-            "llvm23.1.1+rocm10.0+gfx1201",
+            _BUILD,
             compiler_output="LLVM version 23.0.0",
-            hipcc_output="HIP version: 7.15.26333-0000000",
-            rocm_release="10.0.0",
+            hipcc_output=_HIPCC,
+            rocm_release=_RELEASE,
         )
-    with pytest.raises(RuntimeError, match="requires ROCm 10.0; observed 9.9.0"):
+    with pytest.raises(RuntimeError, match=rf"requires ROCm {re.escape(_ROCM)}; observed 9\.9\.0"):
         _validate_build_versions(
-            "llvm23.1.1+rocm10.0+gfx1201",
+            _BUILD,
             compiler_output="LLVM version 23.1.1",
-            hipcc_output="HIP version: 7.15.26333-0000000",
+            hipcc_output=_HIPCC,
             rocm_release="9.9.0",
         )
-    with pytest.raises(RuntimeError, match="requires HIP 7.15; observed 7.14.0"):
+    with pytest.raises(RuntimeError, match=rf"requires HIP {re.escape(_HIP)}; observed 7\.14\.0"):
+        _validate_build_versions(
+            _BUILD,
+            compiler_output="LLVM version 23.1.1",
+            hipcc_output="HIP version: 7.14.0",
+            rocm_release=_RELEASE,
+        )
+
+
+def test_gfx1201_proof_build_labelled_for_an_earlier_pin_is_refused() -> None:
+    # A label naming the pre-bump toolchain must not be accepted for a new
+    # proof, even when the observed tools are themselves self-consistent.
+    with pytest.raises(RuntimeError, match="disagrees with Tessera target ROCm"):
         _validate_build_versions(
             "llvm23.1.1+rocm10.0+gfx1201",
             compiler_output="LLVM version 23.1.1",
-            hipcc_output="HIP version: 7.14.0",
+            hipcc_output=_HIPCC,
             rocm_release="10.0.0",
         )
 

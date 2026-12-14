@@ -184,7 +184,7 @@ def test_forward_provenance_rejects_family_without_tangent_interface():
 
 # Annotated: an unannotated program has no compiled form before a call (JIT_UNSPECIALIZED_SIGNATURE).
 @tessera.jit(autodiff="reverse", wrt=("x", "w"))
-def _loss(x: tessera.Tensor["M", "K"], w: tessera.Tensor["K", "N"]):
+def _loss(x: tessera.Tensor["M", "K", "fp32"], w: tessera.Tensor["K", "N", "fp32"]):
     return tessera.ops.matmul(x, w)
 
 
@@ -216,12 +216,14 @@ def test_jit_mirrors_backward_facet_onto_compile_result():
         assert cr.backward.status is BackwardStatus.IR_TRANSFORMED
 
 
-# Annotated: an unannotated program has no compiled form before a call (JIT_UNSPECIALIZED_SIGNATURE).
+# Annotated with a rank and dtype: a program without them has no compiled form
+# before a call (JIT_UNSPECIALIZED_SIGNATURE). fp16, because ``target="rocm"``
+# resolves to the host's arch and gfx1201 admits flash_attn only in fp16/bf16.
 @tessera.jit(autodiff="reverse", wrt=("q", "k", "v"), target="rocm")
 def _fa_rocm(
-    q: tessera.Tensor["B", "H", "S", "D"],
-    k: tessera.Tensor["B", "H", "S", "D"],
-    v: tessera.Tensor["B", "H", "S", "D"],
+    q: tessera.Tensor["B", "H", "S", "D", "fp16"],
+    k: tessera.Tensor["B", "H", "S", "D", "fp16"],
+    v: tessera.Tensor["B", "H", "S", "D", "fp16"],
 ):
     return tessera.ops.flash_attn(q, k, v)
 
@@ -239,7 +241,7 @@ def test_jit_rocm_flash_attn_backward_is_native_executable():
 
 def test_jit_without_autodiff_has_no_request():
     @tessera.jit
-    def plain(x: tessera.Tensor["M", "K"], w: tessera.Tensor["K", "N"]):  # annotated: read pre-call
+    def plain(x: tessera.Tensor["M", "K", "fp32"], w: tessera.Tensor["K", "N", "fp32"]):  # annotated: read pre-call
         return tessera.ops.matmul(x, w)
     assert plain.differentiation_request is None
     assert plain.backward_provenance.status is BackwardStatus.NOT_REQUESTED
@@ -248,7 +250,7 @@ def test_jit_without_autodiff_has_no_request():
 
 # Annotated: an unannotated program has no compiled form before a call (JIT_UNSPECIALIZED_SIGNATURE).
 @tessera.jit(autodiff="jvp", wrt=("w",))
-def _forward_loss(x: tessera.Tensor["M", "K"], w: tessera.Tensor["K", "N"]):
+def _forward_loss(x: tessera.Tensor["M", "K", "fp32"], w: tessera.Tensor["K", "N", "fp32"]):
     return tessera.ops.matmul(x, w)
 
 

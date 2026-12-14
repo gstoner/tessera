@@ -1,9 +1,17 @@
 ---
-last_updated: 2026-12-13
+last_updated: 2026-12-14
 audit_role: plan
 plan_state: landing
 scope: ROCm backend implementation and exact-device proof
 ---
+## E2E-REAL-6F-rank-dtype-less-2026-12-13 — a tensor annotation without a rank or dtype declares nothing
+
+Owner: **E2E-REAL-6F**; sync `E2E-REAL-6F-rank-dtype-less-2026-12-13`; log: [2026-12-13 entry](../../compiler/INTEGRATED_COMPILER_LOG.md#2026-12-13--e2e-real-6f-a-tensor-annotation-without-a-rank-or-dtype-declares-nothing).
+
+Shared contract changed: a `@jit` parameter whose tensor annotation has no rank (`ts.f32`, bare `Tensor`) or no dtype (`Tensor["B", "D"]`) is undeclared, like an unannotated one, so a read of the compiled form before a call refuses with `JIT_UNSPECIALIZED_SIGNATURE` instead of returning an AST module over `?` types. Rank-0 annotations (`ts.f32[()]`, `"tensor<f32>"`) stay declared. Reading after a call, `fn.specialize(*examples)` or `fn.for_signature(*examples)` gives the compiled form.
+
+Outcome: **parity validated on gfx1151 (Princess-Luna) and gfx1201 (Tajasarus), both under ROCm 10.0** -- evidence is per-arch and does not transfer. One gfx1201 test was retyped fp16 because gfx1201 admits `flash_attn` only in fp16/bf16; the 6 remaining gfx1201 device failures also fail on main 6b487c95b.
+
 ## ROCM-10.2-WSL-ROCDXG-2026-12-13 — fleet moves to ROCm 10.2 through a source-built librocdxg
 
 Owner: fleet toolchain (`scripts/rocdxg/build_librocdxg_wsl.sh`,

@@ -82,7 +82,7 @@ class TestEffectAnnotationPreconditions:
 
     def test_deterministic_jit_emits_pure_effect(self):
         @tessera.jit(deterministic=True, seed=42)
-        def pure_fn(x: tessera.Tensor["B", "D"]):
+        def pure_fn(x: tessera.Tensor["B", "D", "fp32"]):
             return tessera.ops.layer_norm(x)
 
         ir = pure_fn.graph_ir.to_mlir()
@@ -90,7 +90,7 @@ class TestEffectAnnotationPreconditions:
 
     def test_default_jit_has_no_effect_attr(self):
         @tessera.jit
-        def default_fn(x: tessera.Tensor["B", "D"]):
+        def default_fn(x: tessera.Tensor["B", "D", "fp32"]):
             return tessera.ops.layer_norm(x)
 
         ir = default_fn.graph_ir.to_mlir()
@@ -100,7 +100,7 @@ class TestEffectAnnotationPreconditions:
     def test_effect_annotation_reflects_ops(self):
         """@jit-emitted IR for a matmul should not carry random effect."""
         @tessera.jit(deterministic=True, seed=0)
-        def det_gemm(A: tessera.Tensor["M", "K"], B: tessera.Tensor["K", "N"]):
+        def det_gemm(A: tessera.Tensor["M", "K", "fp32"], B: tessera.Tensor["K", "N", "fp32"]):
             tessera.require(tessera.constraint.Divisible("K", 64))
             return tessera.ops.gemm(A, B)
 
@@ -126,7 +126,7 @@ class TestTilingPassPreconditions:
         assert "tessera.matmul" in ir or "tessera.gemm" in ir
 
     def test_ir_function_name_matches_python(self):
-        def my_kernel(A: tessera.Tensor["M", "K"], B: tessera.Tensor["K", "N"]):
+        def my_kernel(A: tessera.Tensor["M", "K", "fp32"], B: tessera.Tensor["K", "N", "fp32"]):
             return tessera.ops.matmul(A, B)
 
         b = GraphIRBuilder()
@@ -135,7 +135,7 @@ class TestTilingPassPreconditions:
         assert "func.func @my_kernel" in ir
 
     def test_operand_names_appear_in_ir(self):
-        def gemm(lhs: tessera.Tensor["M", "K"], rhs: tessera.Tensor["K", "N"]):
+        def gemm(lhs: tessera.Tensor["M", "K", "fp32"], rhs: tessera.Tensor["K", "N", "fp32"]):
             return tessera.ops.matmul(lhs, rhs)
 
         b = GraphIRBuilder()
@@ -191,10 +191,10 @@ class TestEndToEndIRStructure:
     def test_multiple_functions_in_module(self):
         b = GraphIRBuilder()
 
-        def fn1(A: tessera.Tensor["M", "K"], B: tessera.Tensor["K", "N"]):
+        def fn1(A: tessera.Tensor["M", "K", "fp32"], B: tessera.Tensor["K", "N", "fp32"]):
             return tessera.ops.gemm(A, B)
 
-        def fn2(X: tessera.Tensor["B", "D"]):
+        def fn2(X: tessera.Tensor["B", "D", "fp32"]):
             return tessera.ops.layer_norm(X)
 
         b.lower(fn1)
@@ -229,6 +229,6 @@ class TestEndToEndIRStructure:
         """Phase 2 depends on Phase 1 constraint errors firing early."""
         with pytest.raises(Exception):
             @tessera.jit(bindings={"K": 7})
-            def bad(A: tessera.Tensor["M", "K"]):
+            def bad(A: tessera.Tensor["M", "K", "fp32"]):
                 tessera.require(tessera.constraint.Divisible("K", 64))
                 return tessera.ops.gemm(A, A)

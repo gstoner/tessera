@@ -55,7 +55,8 @@ def dry_run(
 
     example_args
         Example inputs fixing the signature to explain. Required for a
-        function with an unannotated parameter, which has no compiled form
+        function with an unannotated parameter, or a tensor annotation with
+        no rank or dtype, which has no compiled form
         until a signature is given (``JIT_UNSPECIALIZED_SIGNATURE``); only
         their shapes and dtypes are read.
 

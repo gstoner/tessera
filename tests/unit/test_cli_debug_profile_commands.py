@@ -86,7 +86,7 @@ def test_tessera_mlir_emit_all_writes_artifact_bundle(tmp_path, capsys):
 def test_tessera_mlir_compile_artifact_mode_uses_jit_symbol(tmp_path, capsys):
     # compile_artifact reads runtime_artifact() with no inputs, so the symbol
     # must declare its signature (JIT_UNSPECIALIZED_SIGNATURE).
-    model = _write_model(tmp_path, signature="x: ts.Tensor[4, 8]")
+    model = _write_model(tmp_path, signature="x: ts.Tensor[4, 8, 'fp32']")
     artifacts_dir = tmp_path / "compiled_debug"
 
     assert mlir.main([

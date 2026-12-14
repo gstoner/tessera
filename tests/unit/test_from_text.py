@@ -128,7 +128,7 @@ class TestNotebookHappyPath:
         # The documented pattern declares its signature, so explain() needs
         # no example inputs (JIT_UNSPECIALIZED_SIGNATURE).
         f = ts.from_text("""
-            def f(x: ts.Tensor[4, 8]):
+            def f(x: ts.Tensor[4, 8, "fp32"]):
                 return ts.ops.relu(x)
         """)
         ex = f.explain()

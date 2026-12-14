@@ -14,7 +14,7 @@ from tests.unit.test_attention_jvp_schema_matrix import graph
 
 # Annotated with the shapes the tests call it at: an unannotated program has no
 # decoration-time graph_ir to compare against (JIT_UNSPECIALIZED_SIGNATURE).
-def saved(q: ts.Tensor[1, 2, 3, 8], k: ts.Tensor[1, 1, 5, 8], v: ts.Tensor[1, 1, 5, 8]):
+def saved(q: ts.Tensor[1, 2, 3, 8, "fp32"], k: ts.Tensor[1, 1, 5, 8, "fp32"], v: ts.Tensor[1, 1, 5, 8, "fp32"]):
     return ts.ops.flash_attn(q, k, v, causal=True, lse_checkpoint="saved")
 
 

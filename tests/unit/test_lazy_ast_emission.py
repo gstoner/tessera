@@ -16,17 +16,18 @@ import pytest
 
 import tessera
 import tessera as ts
-from tessera.compiler.jit import TesseraJitError
+from tessera.compiler.jit import TesseraJitError, _concrete_signature
 
 
 def _body(x, y):
     return tessera.ops.relu(tessera.ops.add(x, y))
 
 
-# The same programs with a declared signature. A pre-call read of an
-# undeclared program's compiled form is refused (JIT_UNSPECIALIZED_SIGNATURE),
-# so the tests of what a pre-call read builds use these; the emission they
-# defer is the same one.
+# The same programs with a ranked signature. A pre-call read of a program
+# whose signature has no rank and dtype is refused (JIT_UNSPECIALIZED_SIGNATURE),
+# and a fully typed one is traced at decoration and never builds the AST
+# module, so the tests of the deferred emission's own mechanics read it as a
+# call does: under ``_concrete_signature``, the context ``__call__`` holds.
 def _body_declared(x: ts.Tensor["N"], y: ts.Tensor["N"]):
     return tessera.ops.relu(tessera.ops.add(x, y))
 
@@ -87,11 +88,12 @@ def test_reading_graph_ir_builds_the_ast_module():
         _ = undeclared.graph_ir
     assert undeclared.ast_emission_pending
     fn = ts.jit(_body_declared)
-    module = fn.graph_ir
-    assert not fn.ast_emission_pending
-    assert [op.op_name for op in module.functions[0].body] == ["tessera.add", "tessera.relu"]
-    assert fn._legacy_graph_ir is module
-    assert fn.cpu_plan is not None and fn.compile_bundle is not None
+    with _concrete_signature(fn):
+        module = fn.graph_ir
+        assert not fn.ast_emission_pending
+        assert [op.op_name for op in module.functions[0].body] == ["tessera.add", "tessera.relu"]
+        assert fn._legacy_graph_ir is module
+        assert fn.cpu_plan is not None and fn.compile_bundle is not None
 
 
 def test_a_differentiation_request_defers_and_writes_its_intent_on_emission():
@@ -104,20 +106,22 @@ def test_a_differentiation_request_defers_and_writes_its_intent_on_emission():
     lazy = ts.jit(autodiff="reverse", wrt=["x"])(_body_declared)
     assert lazy.ast_emission_pending
     assert "_differentiation_provenance" not in lazy.__dict__
-    backward = lazy.backward_provenance
-    assert not lazy.ast_emission_pending, "provenance comes from the compile"
-    assert backward.status is not BackwardStatus.NOT_REQUESTED
-    assert lazy.differentiation_provenance is backward
-    assert lazy.compile_result.backward is backward
-    text = lazy.graph_ir.to_mlir()
-    assert "tessera.autodiff" in text
-    fn_attrs = [gf.fn_attrs for gf in lazy.graph_ir.functions]
-    assert any("tessera.autodiff" in attrs for attrs in fn_attrs), fn_attrs
+    with _concrete_signature(lazy):
+        backward = lazy.backward_provenance
+        assert not lazy.ast_emission_pending, "provenance comes from the compile"
+        assert backward.status is not BackwardStatus.NOT_REQUESTED
+        assert lazy.differentiation_provenance is backward
+        assert lazy.compile_result.backward is backward
+        text = lazy.graph_ir.to_mlir()
+        assert "tessera.autodiff" in text
+        fn_attrs = [gf.fn_attrs for gf in lazy.graph_ir.functions]
+        assert any("tessera.autodiff" in attrs for attrs in fn_attrs), fn_attrs
 
     # Reading the module first resolves the same provenance afterwards.
     module_first = eager(_body_declared)
-    assert "tessera.autodiff" in module_first.graph_ir.to_mlir()
-    assert module_first.backward_provenance.status is backward.status
+    with _concrete_signature(module_first):
+        assert "tessera.autodiff" in module_first.graph_ir.to_mlir()
+        assert module_first.backward_provenance.status is backward.status
 
 
 def test_a_forward_request_defers_with_not_requested_backward():
@@ -125,8 +129,9 @@ def test_a_forward_request_defers_with_not_requested_backward():
 
     jvp = ts.jit(autodiff="forward", wrt=["x"])(_body_declared)
     assert jvp.ast_emission_pending
-    assert jvp.backward_provenance.status is BackwardStatus.NOT_REQUESTED
-    assert jvp.differentiation_provenance.status is not BackwardStatus.NOT_REQUESTED
+    with _concrete_signature(jvp):
+        assert jvp.backward_provenance.status is BackwardStatus.NOT_REQUESTED
+        assert jvp.differentiation_provenance.status is not BackwardStatus.NOT_REQUESTED
 
 
 # ── The Apple targets defer it too ───────────────────────────────────────────
@@ -189,7 +194,8 @@ def test_a_deferred_apple_gpu_decoration_recognizes_its_package_on_demand():
     eager = ts.jit(target="apple_gpu", dispatch_via_package=True)(_body_declared)
     deferred = ts.jit(target="apple_gpu")(_body_declared)
     assert deferred.ast_emission_pending
-    assert deferred.recognized_package == eager.recognized_package
+    with _concrete_signature(deferred), _concrete_signature(eager):
+        assert deferred.recognized_package == eager.recognized_package
     assert not deferred.ast_emission_pending
 
 
@@ -197,9 +203,10 @@ def test_a_deferred_apple_gpu_emission_failure_still_routes_to_the_tracer():
     # The gate's one remaining cause, known only once the emission runs.
     fn = ts.jit(target="apple_gpu")(_drops_a_statement_declared)
     assert fn.ast_emission_pending
-    assert fn._needs_trace is True
-    assert not fn.ast_emission_pending
-    assert fn._legacy_graph_ir.functions == []
+    with _concrete_signature(fn):
+        assert fn._needs_trace is True
+        assert not fn.ast_emission_pending
+        assert fn._legacy_graph_ir.functions == []
 
 
 def _drops_a_statement(x):
@@ -222,7 +229,8 @@ def test_an_emission_failure_reaches_every_reader():
     np.testing.assert_array_equal(fn(x), np.maximum(x, 0.0))
     # ``graph_ir`` is the traced module now; the decoration plan is the AST's.
     for _ in range(2):
-        with pytest.raises(TesseraJitError, match="GRAPH_IR_UNDEFINED_OPERAND"):
+        with _concrete_signature(fn), pytest.raises(
+                TesseraJitError, match="GRAPH_IR_UNDEFINED_OPERAND"):
             _ = fn._decoration_compile
     # A failed emission leaves the call path intact for tracer calls.
     np.testing.assert_array_equal(fn(x), np.maximum(x, 0.0))
@@ -248,7 +256,8 @@ def test_concurrent_first_readers_all_get_the_module():
     def read(index, field):
         barrier.wait()
         try:
-            results[index] = getattr(fn, field)
+            with _concrete_signature(fn):  # a context var: set per thread
+                results[index] = getattr(fn, field)
         except Exception as exc:  # noqa: BLE001 -- collected for the assert
             errors.append(exc)
 
@@ -260,7 +269,8 @@ def test_concurrent_first_readers_all_get_the_module():
         thread.join()
     assert errors == []
     assert len(results) == 4 and calls == [1]
-    assert results[0] is results[2] is fn.graph_ir
+    with _concrete_signature(fn):
+        assert results[0] is results[2] is fn.graph_ir
 
 
 # ── Native targets defer only when target capability admits the body ─────────
@@ -373,10 +383,13 @@ def test_a_deferred_emission_keeps_the_decoration_host_mode(monkeypatch):
     with pg.deterministic_host_for_dashboard():
         fn = ts.jit(target="nvidia_sm90")(_matmul_declared)
     assert fn.ast_emission_pending
-    assert fn.compile_result.first_failing_gate.gate == "toolchain"
+    with _concrete_signature(fn):
+        assert fn.compile_result.first_failing_gate.gate == "toolchain"
     assert not pg._DASHBOARD_DETERMINISTIC
     # Outside the block the same decoration sees the toolchain.
-    assert ts.jit(target="nvidia_sm90")(_matmul_declared).compile_result.first_failing_gate.gate != "toolchain"
+    outside = ts.jit(target="nvidia_sm90")(_matmul_declared)
+    with _concrete_signature(outside):
+        assert outside.compile_result.first_failing_gate.gate != "toolchain"
 
 
 def _prefix_attention_with_eps(q, k, v, eps=1e-5):

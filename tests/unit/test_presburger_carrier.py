@@ -49,7 +49,7 @@ def test_presburger_carrier_rejects_partial_rows_and_nonlinear_escape_hatches():
 
 def test_jit_emits_typed_affine_constraints_before_compilation():
     @ts.jit
-    def bounded(x: ts.Tensor["M", "N"]):  # noqa: F821
+    def bounded(x: ts.Tensor["M", "N", "fp32"]):  # noqa: F821
         ts.require(ts.constraint.Range("M", 1, 64))
         ts.require(ts.constraint.Equal("M", "N"))
         ts.require(ts.constraint.Divisible("N", 8))

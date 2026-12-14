@@ -911,7 +911,9 @@ REGISTERED_CODES: tuple[DiagnosticCode, ...] = (
         summary=(
             "Something read the compiled form of a @jit program (Graph IR, "
             "compile bundle, CPU plan, runtime artifact, Target IR, explain) "
-            "outside a call, but a parameter has no annotation. The program "
+            "outside a call, but a parameter has no annotation, or a tensor "
+            "annotation with no rank or dtype (`Tensor[\"B\", \"D\"]`, bare "
+            "`Tensor` or `ts.f32`). The program "
             "has no types until a call supplies them: tracing needs a rank and "
             "dtype for every argument, so the only module available was a "
             "second, AST-only lowering over opaque tensors that no call "
@@ -920,8 +922,8 @@ REGISTERED_CODES: tuple[DiagnosticCode, ...] = (
             "of a different program."
         ),
         fix_hint=(
-            "Annotate every parameter (`x: Tensor[\"B\", \"D\"]`, "
-            "`ts.fp32[\"M\", \"K\"]`, or the handle type of a non-tensor "
+            "Annotate every parameter with a rank and dtype "
+            "(`ts.f32[\"M\", \"K\"]`), or the handle type of a non-tensor "
             "argument), read the field after a call, or ask for one concrete "
             "signature with `fn.specialize(*example_args)`."
         ),

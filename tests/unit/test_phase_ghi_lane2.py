@@ -61,10 +61,10 @@ class TestG5PipelineAlias:
     def test_pipeline_description_mentions_cuda_pin(self):
         body = (REPO / "src" / "transforms" / "lib" / "Passes.cpp").read_text()
         # The registered pipeline descriptions carry the live toolchain pin
-        # (13.4 / PTX ISA 9.4 since 2026-09-15); the 13.3 verification notes
+        # (13.5 / PTX ISA 9.5 since 2026-12-13); older verification notes
         # stay in comments as history.
-        assert "CUDA 13.4" in body
-        assert "PTX ISA 9.4" in body
+        assert "CUDA 13.5" in body
+        assert "PTX ISA 9.5" in body
 
     def test_lit_fixture_for_pipeline_alias_exists(self):
         # The SM120 RUN lives in its own fixture (it needs the tessera_nvidia
@@ -183,8 +183,8 @@ class TestG6H6CMakeToolchainPin:
 
     def test_pins_required_versions(self):
         body = TOOLCHAIN_CMAKE.read_text()
-        assert 'TESSERA_REQUIRED_CUDA_VERSION   "13.4"' in body
-        assert 'TESSERA_REQUIRED_PTX_ISA        "9.4"' in body
+        assert 'TESSERA_REQUIRED_CUDA_VERSION   "13.5"' in body
+        assert 'TESSERA_REQUIRED_PTX_ISA        "9.5"' in body
         assert 'TESSERA_REQUIRED_NCCL_VERSION   "2.22"' in body
         assert 'TESSERA_REQUIRED_ROCM_VERSION   "10.2"' in body
         assert 'TESSERA_REQUIRED_HIP_VERSION    "7.17"' in body
@@ -219,7 +219,7 @@ class TestG78NvccCompileValidator:
     def test_validator_imports_clean(self):
         body = NVCC_VALIDATOR.read_text()
         assert "PTX_PATTERN_STUBS" in body
-        assert "MIN_NVCC_VERSION = (13, 4, 0)" in body
+        assert "MIN_NVCC_VERSION = (13, 5, 0)" in body
 
     def test_validator_covers_ptx_instruction_probe_catalog(self):
         """The toolchain validator owns an explicit instruction-probe catalog."""
@@ -318,8 +318,8 @@ class TestG9H8CollectivePin:
 
     def test_pins_cuda_marker(self):
         body = ADAPTER_PIN_HEADER.read_text()
-        assert 'TESSERA_TARGET_CUDA_TOOLKIT "13.4"' in body
-        assert 'TESSERA_TARGET_PTX_ISA      "9.4"' in body
+        assert 'TESSERA_TARGET_CUDA_TOOLKIT "13.5"' in body
+        assert 'TESSERA_TARGET_PTX_ISA      "9.5"' in body
 
     def test_pins_rocm_marker(self):
         body = ADAPTER_PIN_HEADER.read_text()
@@ -385,7 +385,7 @@ class TestToolchainPinConsistency:
             TESSERA_TARGET_PTX_ISA,
             TESSERA_TARGET_NCCL_MIN,
         )
-        assert TESSERA_TARGET_CUDA_TOOLKIT == "13.4"
+        assert TESSERA_TARGET_CUDA_TOOLKIT == "13.5"
 
         cmake_body = TOOLCHAIN_CMAKE.read_text()
         assert TESSERA_TARGET_PTX_ISA in cmake_body

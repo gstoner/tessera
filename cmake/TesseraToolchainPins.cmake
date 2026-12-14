@@ -3,7 +3,7 @@
 # Validates that the CUDA / HIP toolchains present on the build box
 # match the versions Tessera's NVIDIA / ROCm backends are pinned to:
 #
-#   * CUDA Toolkit 13.4 (matches TESSERA_TARGET_CUDA_TOOLKIT
+#   * CUDA Toolkit 13.5 (matches TESSERA_TARGET_CUDA_TOOLKIT
 #     in python/tessera/compiler/gpu_target.py)
 #   * ROCm 10.2 + HIP 7.17 (matches TESSERA_TARGET_ROCM in
 #     python/tessera/compiler/rocm_target.py)
@@ -25,9 +25,9 @@
 cmake_minimum_required(VERSION 3.20)
 
 # Pinned versions — kept in sync with the Python source of truth.
-set(TESSERA_REQUIRED_CUDA_VERSION   "13.4"      CACHE STRING "Required CUDA Toolkit major.minor version (measured 13.4.59 on The-Super-Bear, 2026-09-15)")
-set(TESSERA_REQUIRED_CUDA_DRIVER    "610.88"    CACHE STRING "Required minimum CUDA driver version (measured working driver for 13.4; NVIDIA floor may be lower)")
-set(TESSERA_REQUIRED_PTX_ISA        "9.4"       CACHE STRING "Required minimum PTX ISA version (nvcc 13.4.59 emits .version 9.4)")
+set(TESSERA_REQUIRED_CUDA_VERSION   "13.5"      CACHE STRING "Required CUDA Toolkit major.minor version (measured 13.5.79 on The-Super-Bear, 2026-12-13)")
+set(TESSERA_REQUIRED_CUDA_DRIVER    "621.47"    CACHE STRING "Required minimum CUDA driver version (measured working driver for 13.5; NVIDIA floor may be lower)")
+set(TESSERA_REQUIRED_PTX_ISA        "9.5"       CACHE STRING "Required minimum PTX ISA version (nvcc 13.4.59 emits .version 9.4)")
 set(TESSERA_REQUIRED_NCCL_VERSION   "2.22"      CACHE STRING "Required minimum NCCL version (floor; 13.3 bundled 2.30.7, 13.4 bundle not measured)")
 
 # LLVM/MLIR is the one toolchain the whole compiler is built ON, and it was the

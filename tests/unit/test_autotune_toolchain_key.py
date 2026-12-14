@@ -26,6 +26,9 @@ from tessera.compiler.autotune_v2 import (
 from tessera.compiler.emit import autotune as AT
 from tessera.compiler.emit.candidate import OP_MATMUL, Candidate, Tier, register_candidate
 
+# A CUDA toolkit pin that is never the current one, for tests that simulate a bump.
+_NOT_THE_PIN = "99.9"
+
 
 @pytest.fixture(autouse=True)
 def _fresh_identity_cache():
@@ -59,7 +62,7 @@ def test_arch_spellings_of_one_family_share_an_identity():
 
 def test_a_pin_bump_changes_the_digest(monkeypatch):
     before = TI.toolchain_identity("nvidia").digest
-    monkeypatch.setattr(gpu_target, "TESSERA_TARGET_CUDA_TOOLKIT", "13.5")
+    monkeypatch.setattr(gpu_target, "TESSERA_TARGET_CUDA_TOOLKIT", _NOT_THE_PIN)
     TI.clear_identity_cache()
     assert TI.toolchain_identity("nvidia").digest != before
     # ...and only the family whose toolchain moved.
@@ -113,7 +116,7 @@ def test_sqlite_unchanged_toolchain_hits(tmp_path):
 def test_sqlite_changed_toolchain_misses_and_says_so(tmp_path, monkeypatch):
     db = str(tmp_path / "t.db")
     _tuner().save_to_cache(db)
-    monkeypatch.setattr(gpu_target, "TESSERA_TARGET_CUDA_TOOLKIT", "13.5")
+    monkeypatch.setattr(gpu_target, "TESSERA_TARGET_CUDA_TOOLKIT", _NOT_THE_PIN)
     TI.clear_identity_cache()
     upgraded = BayesianAutotuner(GEMMWorkload(M=256, N=256, K=256, arch="sm_120"))
     assert upgraded.warm_start_from_cache(db) == 0
@@ -173,7 +176,7 @@ def test_public_facade_cache_key_carries_the_toolchain(monkeypatch):
     from tessera import autotune as public
     key = public.cache_key("matmul", (128, 128, 128), arch="sm_120")
     assert key[-1] == TI.toolchain_identity("sm_120").digest
-    monkeypatch.setattr(gpu_target, "TESSERA_TARGET_CUDA_TOOLKIT", "13.5")
+    monkeypatch.setattr(gpu_target, "TESSERA_TARGET_CUDA_TOOLKIT", _NOT_THE_PIN)
     TI.clear_identity_cache()
     assert public.cache_key("matmul", (128, 128, 128), arch="sm_120") != key
 
@@ -201,7 +204,7 @@ def test_corpus_changed_toolchain_misses_but_is_kept(monkeypatch):
     cache = AT.MeasureCache()
     cache.put(KEY, _record(), fresh=True)
     payload = cache.to_dict()
-    monkeypatch.setattr(gpu_target, "TESSERA_TARGET_CUDA_TOOLKIT", "13.5")
+    monkeypatch.setattr(gpu_target, "TESSERA_TARGET_CUDA_TOOLKIT", _NOT_THE_PIN)
     TI.clear_identity_cache()
     upgraded = AT.MeasureCache()
     assert upgraded.load_dict(payload) == 0

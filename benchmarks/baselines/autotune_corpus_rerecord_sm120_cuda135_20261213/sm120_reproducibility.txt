@@ -1,0 +1,2 @@
+wrote /home/angstorms/programming/tessera-wt-cuda135/benchmarks/baselines/nvidia_sm120_autotune_reproducibility.json
+reproducibility rc=0

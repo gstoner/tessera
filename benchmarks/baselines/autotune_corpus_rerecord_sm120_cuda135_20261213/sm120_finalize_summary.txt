@@ -1,0 +1,22 @@
+lost []
+new []
+rows changed 108 unchanged 16
+changed by device/op: {('nvidia:sm_120', 'attention'): 21, ('nvidia:sm_120', 'conv2d'): 2, ('nvidia:sm_120', 'fused_region'): 35, ('nvidia:sm_120', 'gated_matmul'): 12, ('nvidia:sm_120', 'matmul'): 28, ('nvidia:sm_120', 'paged_kv_decode'): 6, ('nvidia:sm_120', 'ssm_replay_decode'): 4}
+rows outside the selection byte-identical: True 16
+winner changes 13
+   attention f16 end_to_end [64, 256, 64, 64] nvidia_mma_attn -> nvidia_flash_attn
+   attention f32 device [64, 256, 64, 64] nvidia_mma_attn_tf32 -> nvidia_mma_attn_composed_tf32
+   conv2d f32 device [1, 32, 32, 32, 3, 3, 64] direct -> im2col_tf32
+   fused_region f32 end_to_end [64, 64, 64] nvidia_mma_fused_composed_tf32 -> nvidia_mma_fused_tf32
+   gated_matmul f32 end_to_end [128, 512, 512] nvidia_mma_gated_composed_tf32 -> nvidia_mma_gated_tf32
+   matmul bfloat16 device [128, 256, 64] nvidia_tile_matmul_direct -> nvidia_mma_gemm_emitted
+   matmul bfloat16 end_to_end [128, 256, 64] nvidia_tile_matmul_shared -> nvidia_mma_gemm_emitted
+   matmul float16 end_to_end [128, 256, 64] nvidia_mma_gemm_emitted -> nvidia_tile_matmul_direct
+   matmul bfloat16 end_to_end [128, 512, 64] nvidia_tile_matmul_shared -> nvidia_tile_matmul_direct
+   matmul bfloat16 end_to_end [512, 512, 512] nvidia_mma_gemm_emitted -> nvidia_tile_matmul_direct
+   matmul bfloat16 end_to_end [64, 64, 64] nvidia_mma_gemm_emitted -> nvidia_tile_matmul_direct
+   matmul float16 end_to_end [64, 64, 64] nvidia_mma_gemm_emitted -> nvidia_tile_matmul_shared
+   attention f32 end_to_end [64, 256, 64, 64] nvidia_mma_attn_tf32 -> nvidia_mma_attn_composed_tf32
+sm120 registry rows 96 selector_eligible 93
+timed candidates with no identity (all rows) 0
+sm120 registry rows with unmeasured candidates 0

@@ -10,8 +10,8 @@
         16
       ],
       "candidates": {
-        "direct": 0.10951809585094452,
-        "gather_fa": 0.02193370000459254
+        "direct": 0.1146543025970459,
+        "gather_fa": 0.03972179871052504
       },
       "device": "rocm:gfx1151",
       "dtype": "f32",
@@ -31,14 +31,14 @@
           "gather_fa": {
             "attention.data_sections": ".rodata:0",
             "attention.data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "attention.disassembler": "AMD LLVM version 23.0.0git",
+            "attention.disassembler": "AMD LLVM version 24.0.0git",
             "attention.entry": "fa",
             "attention.generator": "tessera-opt",
             "attention.identity": "kernel_code",
             "attention.instruction_count": "1547",
             "attention.instruction_stream_sha256": "17966ce13edf7cc7dfcb74124029cec24812a612c59f5c419a2e7c99db4a0057",
             "attention.isa": "gfx1151",
-            "attention.kernel_descriptor_sha256": "569ac9f9621a26d40c21f32fd0f405a67732e7137bfed9bcfac3de713f2dfcab",
+            "attention.kernel_descriptor_sha256": "d9a6e920e69a2f05ac69274370d4d72497515536640aabf9d397ebbceee13236",
             "attention.normalization": "tessera.kernel_code.v2",
             "gather.build": "hipcc --offload-arch=gfx1151 -O3 -fPIC -shared",
             "gather.cache_key": "5595c3524290cc213fbef590ad6b396a3c545b6fef3ce7e5bde8da4402c90f3e",
@@ -56,23 +56,23 @@
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 0.02193370000459254,
+      "latency_ms": 0.03972179871052504,
       "op": "paged_kv_decode",
       "separation": {
         "factor": 2.0,
-        "margin": 0.7997253345744381,
-        "noise": 0.01415387178535355,
+        "margin": 0.6535516085242101,
+        "noise": 0.06742844275181285,
         "runner_up": "direct",
         "separated": true
       },
@@ -91,8 +91,8 @@
         16
       ],
       "candidates": {
-        "direct": 1.101193018257618,
-        "gather_fa": 3.625811019446701
+        "direct": 1.9944830128224567,
+        "gather_fa": 5.587477004155517
       },
       "device": "rocm:gfx1151",
       "dtype": "f32",
@@ -112,14 +112,14 @@
           "gather_fa": {
             "attention.data_sections": ".rodata:0",
             "attention.data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "attention.disassembler": "AMD LLVM version 23.0.0git",
+            "attention.disassembler": "AMD LLVM version 24.0.0git",
             "attention.entry": "fa",
             "attention.generator": "tessera-opt",
             "attention.identity": "kernel_code",
             "attention.instruction_count": "1547",
             "attention.instruction_stream_sha256": "17966ce13edf7cc7dfcb74124029cec24812a612c59f5c419a2e7c99db4a0057",
             "attention.isa": "gfx1151",
-            "attention.kernel_descriptor_sha256": "569ac9f9621a26d40c21f32fd0f405a67732e7137bfed9bcfac3de713f2dfcab",
+            "attention.kernel_descriptor_sha256": "d9a6e920e69a2f05ac69274370d4d72497515536640aabf9d397ebbceee13236",
             "attention.normalization": "tessera.kernel_code.v2",
             "gather.build": "hipcc --offload-arch=gfx1151 -O3 -fPIC -shared",
             "gather.cache_key": "5595c3524290cc213fbef590ad6b396a3c545b6fef3ce7e5bde8da4402c90f3e",
@@ -137,23 +137,23 @@
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 1.101193018257618,
+      "latency_ms": 1.9944830128224567,
       "op": "paged_kv_decode",
       "separation": {
         "factor": 2.0,
-        "margin": 0.6962905644140107,
-        "noise": 0.08963422665699183,
+        "margin": 0.6430440767202943,
+        "noise": 0.13798822957392434,
         "runner_up": "gather_fa",
         "separated": true
       },
@@ -172,8 +172,8 @@
         16
       ],
       "candidates": {
-        "direct": 0.42728033661842346,
-        "gather_fa": 0.05407785046845674
+        "direct": 0.4321896433830261,
+        "gather_fa": 0.07207630071789026
       },
       "device": "rocm:gfx1151",
       "dtype": "f32",
@@ -193,14 +193,14 @@
           "gather_fa": {
             "attention.data_sections": ".rodata:0",
             "attention.data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "attention.disassembler": "AMD LLVM version 23.0.0git",
+            "attention.disassembler": "AMD LLVM version 24.0.0git",
             "attention.entry": "fa",
             "attention.generator": "tessera-opt",
             "attention.identity": "kernel_code",
             "attention.instruction_count": "1547",
             "attention.instruction_stream_sha256": "17966ce13edf7cc7dfcb74124029cec24812a612c59f5c419a2e7c99db4a0057",
             "attention.isa": "gfx1151",
-            "attention.kernel_descriptor_sha256": "569ac9f9621a26d40c21f32fd0f405a67732e7137bfed9bcfac3de713f2dfcab",
+            "attention.kernel_descriptor_sha256": "d9a6e920e69a2f05ac69274370d4d72497515536640aabf9d397ebbceee13236",
             "attention.normalization": "tessera.kernel_code.v2",
             "gather.build": "hipcc --offload-arch=gfx1151 -O3 -fPIC -shared",
             "gather.cache_key": "5595c3524290cc213fbef590ad6b396a3c545b6fef3ce7e5bde8da4402c90f3e",
@@ -218,23 +218,23 @@
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 0.05407785046845674,
+      "latency_ms": 0.07207630071789026,
       "op": "paged_kv_decode",
       "separation": {
         "factor": 2.0,
-        "margin": 0.873437072025268,
-        "noise": 0.009408498027531033,
+        "margin": 0.8332299215832597,
+        "noise": 0.030654435223588256,
         "runner_up": "direct",
         "separated": true
       },
@@ -253,8 +253,8 @@
         16
       ],
       "candidates": {
-        "direct": 3.5692030214704573,
-        "gather_fa": 8.46080103656277
+        "direct": 2.637550001963973,
+        "gather_fa": 5.7151840010192245
       },
       "device": "rocm:gfx1151",
       "dtype": "f32",
@@ -274,14 +274,14 @@
           "gather_fa": {
             "attention.data_sections": ".rodata:0",
             "attention.data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "attention.disassembler": "AMD LLVM version 23.0.0git",
+            "attention.disassembler": "AMD LLVM version 24.0.0git",
             "attention.entry": "fa",
             "attention.generator": "tessera-opt",
             "attention.identity": "kernel_code",
             "attention.instruction_count": "1547",
             "attention.instruction_stream_sha256": "17966ce13edf7cc7dfcb74124029cec24812a612c59f5c419a2e7c99db4a0057",
             "attention.isa": "gfx1151",
-            "attention.kernel_descriptor_sha256": "569ac9f9621a26d40c21f32fd0f405a67732e7137bfed9bcfac3de713f2dfcab",
+            "attention.kernel_descriptor_sha256": "d9a6e920e69a2f05ac69274370d4d72497515536640aabf9d397ebbceee13236",
             "attention.normalization": "tessera.kernel_code.v2",
             "gather.build": "hipcc --offload-arch=gfx1151 -O3 -fPIC -shared",
             "gather.cache_key": "5595c3524290cc213fbef590ad6b396a3c545b6fef3ce7e5bde8da4402c90f3e",
@@ -299,23 +299,23 @@
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 3.5692030214704573,
+      "latency_ms": 2.637550001963973,
       "op": "paged_kv_decode",
       "separation": {
         "factor": 2.0,
-        "margin": 0.5781483329951393,
-        "noise": 0.040873816017617755,
+        "margin": 0.5385012973346786,
+        "noise": 0.05357886644716136,
         "runner_up": "gather_fa",
         "separated": true
       },
@@ -334,8 +334,8 @@
         16
       ],
       "candidates": {
-        "direct": 1.6981388330459595,
-        "gather_fa": 0.17849230039864777
+        "direct": 1.6989820003509521,
+        "gather_fa": 0.19097189996391534
       },
       "device": "rocm:gfx1151",
       "dtype": "f32",
@@ -355,14 +355,14 @@
           "gather_fa": {
             "attention.data_sections": ".rodata:0",
             "attention.data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "attention.disassembler": "AMD LLVM version 23.0.0git",
+            "attention.disassembler": "AMD LLVM version 24.0.0git",
             "attention.entry": "fa",
             "attention.generator": "tessera-opt",
             "attention.identity": "kernel_code",
             "attention.instruction_count": "1547",
             "attention.instruction_stream_sha256": "17966ce13edf7cc7dfcb74124029cec24812a612c59f5c419a2e7c99db4a0057",
             "attention.isa": "gfx1151",
-            "attention.kernel_descriptor_sha256": "569ac9f9621a26d40c21f32fd0f405a67732e7137bfed9bcfac3de713f2dfcab",
+            "attention.kernel_descriptor_sha256": "d9a6e920e69a2f05ac69274370d4d72497515536640aabf9d397ebbceee13236",
             "attention.normalization": "tessera.kernel_code.v2",
             "gather.build": "hipcc --offload-arch=gfx1151 -O3 -fPIC -shared",
             "gather.cache_key": "5595c3524290cc213fbef590ad6b396a3c545b6fef3ce7e5bde8da4402c90f3e",
@@ -380,23 +380,23 @@
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 0.17849230039864777,
+      "latency_ms": 0.19097189996391534,
       "op": "paged_kv_decode",
       "separation": {
         "factor": 2.0,
-        "margin": 0.8948894537212335,
-        "noise": 0.0036877725410938227,
+        "margin": 0.8875962782863697,
+        "noise": 0.011125372186249287,
         "runner_up": "direct",
         "separated": true
       },
@@ -415,8 +415,8 @@
         16
       ],
       "candidates": {
-        "direct": 6.798906018957496,
-        "gather_fa": 11.212638986762613
+        "direct": 5.905683996388689,
+        "gather_fa": 8.162982994690537
       },
       "device": "rocm:gfx1151",
       "dtype": "f32",
@@ -436,14 +436,14 @@
           "gather_fa": {
             "attention.data_sections": ".rodata:0",
             "attention.data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "attention.disassembler": "AMD LLVM version 23.0.0git",
+            "attention.disassembler": "AMD LLVM version 24.0.0git",
             "attention.entry": "fa",
             "attention.generator": "tessera-opt",
             "attention.identity": "kernel_code",
             "attention.instruction_count": "1547",
             "attention.instruction_stream_sha256": "17966ce13edf7cc7dfcb74124029cec24812a612c59f5c419a2e7c99db4a0057",
             "attention.isa": "gfx1151",
-            "attention.kernel_descriptor_sha256": "569ac9f9621a26d40c21f32fd0f405a67732e7137bfed9bcfac3de713f2dfcab",
+            "attention.kernel_descriptor_sha256": "d9a6e920e69a2f05ac69274370d4d72497515536640aabf9d397ebbceee13236",
             "attention.normalization": "tessera.kernel_code.v2",
             "gather.build": "hipcc --offload-arch=gfx1151 -O3 -fPIC -shared",
             "gather.cache_key": "5595c3524290cc213fbef590ad6b396a3c545b6fef3ce7e5bde8da4402c90f3e",
@@ -461,23 +461,23 @@
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 6.798906018957496,
+      "latency_ms": 5.905683996388689,
       "op": "paged_kv_decode",
       "separation": {
         "factor": 2.0,
-        "margin": 0.3936390864823054,
-        "noise": 0.01721484168191127,
+        "margin": 0.27652869052527335,
+        "noise": 0.06479574968003882,
         "runner_up": "gather_fa",
         "separated": true
       },
@@ -496,8 +496,8 @@
         16
       ],
       "candidates": {
-        "direct": 6.804864406585693,
-        "gather_fa": 0.6688286416232586
+        "direct": 6.788296699523926,
+        "gather_fa": 0.6837283089756966
       },
       "device": "rocm:gfx1151",
       "dtype": "f32",
@@ -517,14 +517,14 @@
           "gather_fa": {
             "attention.data_sections": ".rodata:0",
             "attention.data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "attention.disassembler": "AMD LLVM version 23.0.0git",
+            "attention.disassembler": "AMD LLVM version 24.0.0git",
             "attention.entry": "fa",
             "attention.generator": "tessera-opt",
             "attention.identity": "kernel_code",
             "attention.instruction_count": "1547",
             "attention.instruction_stream_sha256": "17966ce13edf7cc7dfcb74124029cec24812a612c59f5c419a2e7c99db4a0057",
             "attention.isa": "gfx1151",
-            "attention.kernel_descriptor_sha256": "569ac9f9621a26d40c21f32fd0f405a67732e7137bfed9bcfac3de713f2dfcab",
+            "attention.kernel_descriptor_sha256": "d9a6e920e69a2f05ac69274370d4d72497515536640aabf9d397ebbceee13236",
             "attention.normalization": "tessera.kernel_code.v2",
             "gather.build": "hipcc --offload-arch=gfx1151 -O3 -fPIC -shared",
             "gather.cache_key": "5595c3524290cc213fbef590ad6b396a3c545b6fef3ce7e5bde8da4402c90f3e",
@@ -542,23 +542,23 @@
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 0.6688286416232586,
+      "latency_ms": 0.6837283089756966,
       "op": "paged_kv_decode",
       "separation": {
         "factor": 2.0,
-        "margin": 0.9017131566977334,
-        "noise": 0.0050331832632722175,
+        "margin": 0.8992783699298753,
+        "noise": 0.0021134491063988644,
         "runner_up": "direct",
         "separated": true
       },
@@ -577,8 +577,8 @@
         16
       ],
       "candidates": {
-        "direct": 19.015033030882478,
-        "gather_fa": 21.61135198548436
+        "direct": 18.50860900594853,
+        "gather_fa": 18.071096012135968
       },
       "device": "rocm:gfx1151",
       "dtype": "f32",
@@ -598,14 +598,14 @@
           "gather_fa": {
             "attention.data_sections": ".rodata:0",
             "attention.data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "attention.disassembler": "AMD LLVM version 23.0.0git",
+            "attention.disassembler": "AMD LLVM version 24.0.0git",
             "attention.entry": "fa",
             "attention.generator": "tessera-opt",
             "attention.identity": "kernel_code",
             "attention.instruction_count": "1547",
             "attention.instruction_stream_sha256": "17966ce13edf7cc7dfcb74124029cec24812a612c59f5c419a2e7c99db4a0057",
             "attention.isa": "gfx1151",
-            "attention.kernel_descriptor_sha256": "569ac9f9621a26d40c21f32fd0f405a67732e7137bfed9bcfac3de713f2dfcab",
+            "attention.kernel_descriptor_sha256": "d9a6e920e69a2f05ac69274370d4d72497515536640aabf9d397ebbceee13236",
             "attention.normalization": "tessera.kernel_code.v2",
             "gather.build": "hipcc --offload-arch=gfx1151 -O3 -fPIC -shared",
             "gather.cache_key": "5595c3524290cc213fbef590ad6b396a3c545b6fef3ce7e5bde8da4402c90f3e",
@@ -623,30 +623,30 @@
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 19.015033030882478,
+      "latency_ms": 18.071096012135968,
       "op": "paged_kv_decode",
       "separation": {
         "factor": 2.0,
-        "margin": 0.12013681311311511,
-        "noise": 0.060164162634528465,
-        "runner_up": "gather_fa",
+        "margin": 0.023638350870773036,
+        "noise": 0.034679085283649054,
+        "runner_up": "direct",
         "separated": false
       },
       "target": "rocm",
       "timing": "end_to_end",
       "unmeasured": {},
-      "winner": "direct"
+      "winner": "gather_fa"
     },
     {
       "bucket": [
@@ -17823,8 +17823,8 @@
         64
       ],
       "candidates": {
-        "rocm_generic_hip": 0.7334100373554975,
-        "rocm_wmma_gemm": 1.9301749707665294
+        "rocm_generic_hip": 1.2061925008310936,
+        "rocm_wmma_gemm": 2.573416495579295
       },
       "device": "rocm:gfx1151",
       "dtype": "f16",
@@ -17844,36 +17844,36 @@
           "rocm_wmma_gemm": {
             "data_sections": ".rodata:0",
             "data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "disassembler": "AMD LLVM version 23.0.0git",
+            "disassembler": "AMD LLVM version 24.0.0git",
             "entry": "gemm",
             "generator": "tessera-opt",
             "identity": "kernel_code",
             "instruction_count": "11560",
             "instruction_stream_sha256": "cc3dbae2ae69ee17690586cf58d564f38579df06ab94c8ed1d49e074ceab9a33",
             "isa": "gfx1151",
-            "kernel_descriptor_sha256": "94ce3bee15c3e350affe823d852a2da697c9cb780c88d557626c5c358f482bf0",
+            "kernel_descriptor_sha256": "31403dd5a113c53de8c136c282a9742a8f3713241066b58031b98829830cd6b3",
             "normalization": "tessera.kernel_code.v2"
           }
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 0.7334100373554975,
+      "latency_ms": 1.2061925008310936,
       "op": "fused_region",
       "separation": {
         "factor": 2.0,
-        "margin": 0.6200292468489327,
-        "noise": 0.04592061385684639,
+        "margin": 0.5312874915882705,
+        "noise": 0.04147982238492621,
         "runner_up": "rocm_wmma_gemm",
         "separated": true
       },
@@ -17889,8 +17889,8 @@
         64
       ],
       "candidates": {
-        "rocm_generic_hip": 0.23005166666666668,
-        "rocm_wmma_gemm": 0.01570733326176802
+        "rocm_generic_hip": 0.2303616666666667,
+        "rocm_wmma_gemm": 0.024965041627486546
       },
       "device": "rocm:gfx1151",
       "dtype": "f16",
@@ -17910,36 +17910,36 @@
           "rocm_wmma_gemm": {
             "data_sections": ".rodata:0",
             "data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "disassembler": "AMD LLVM version 23.0.0git",
+            "disassembler": "AMD LLVM version 24.0.0git",
             "entry": "gemm",
             "generator": "tessera-opt",
             "identity": "kernel_code",
             "instruction_count": "11560",
             "instruction_stream_sha256": "cc3dbae2ae69ee17690586cf58d564f38579df06ab94c8ed1d49e074ceab9a33",
             "isa": "gfx1151",
-            "kernel_descriptor_sha256": "94ce3bee15c3e350affe823d852a2da697c9cb780c88d557626c5c358f482bf0",
+            "kernel_descriptor_sha256": "31403dd5a113c53de8c136c282a9742a8f3713241066b58031b98829830cd6b3",
             "normalization": "tessera.kernel_code.v2"
           }
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 0.01570733326176802,
+      "latency_ms": 0.024965041627486546,
       "op": "fused_region",
       "separation": {
         "factor": 2.0,
-        "margin": 0.9317225843682883,
-        "noise": 0.010596146253946866,
+        "margin": 0.8916267537532147,
+        "noise": 0.0104247321779543,
         "runner_up": "rocm_generic_hip",
         "separated": true
       },
@@ -17955,8 +17955,8 @@
         256
       ],
       "candidates": {
-        "rocm_generic_hip": 6.474915018770844,
-        "rocm_wmma_gemm": 3.6505380121525377
+        "rocm_generic_hip": 5.081502997200005,
+        "rocm_wmma_gemm": 2.458834002027288
       },
       "device": "rocm:gfx1151",
       "dtype": "f16",
@@ -17976,36 +17976,36 @@
           "rocm_wmma_gemm": {
             "data_sections": ".rodata:0",
             "data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "disassembler": "AMD LLVM version 23.0.0git",
+            "disassembler": "AMD LLVM version 24.0.0git",
             "entry": "gemm",
             "generator": "tessera-opt",
             "identity": "kernel_code",
             "instruction_count": "11560",
             "instruction_stream_sha256": "cc3dbae2ae69ee17690586cf58d564f38579df06ab94c8ed1d49e074ceab9a33",
             "isa": "gfx1151",
-            "kernel_descriptor_sha256": "94ce3bee15c3e350affe823d852a2da697c9cb780c88d557626c5c358f482bf0",
+            "kernel_descriptor_sha256": "31403dd5a113c53de8c136c282a9742a8f3713241066b58031b98829830cd6b3",
             "normalization": "tessera.kernel_code.v2"
           }
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 3.6505380121525377,
+      "latency_ms": 2.458834002027288,
       "op": "fused_region",
       "separation": {
         "factor": 2.0,
-        "margin": 0.4362029460510924,
-        "noise": 0.02117800369398159,
+        "margin": 0.5161207218844213,
+        "noise": 0.03558362334596704,
         "runner_up": "rocm_generic_hip",
         "separated": true
       },
@@ -18021,8 +18021,8 @@
         256
       ],
       "candidates": {
-        "rocm_generic_hip": 4.230861666666667,
-        "rocm_wmma_gemm": 0.020930875092744827
+        "rocm_generic_hip": 4.219006666666667,
+        "rocm_wmma_gemm": 0.02948866660396258
       },
       "device": "rocm:gfx1151",
       "dtype": "f16",
@@ -18042,36 +18042,36 @@
           "rocm_wmma_gemm": {
             "data_sections": ".rodata:0",
             "data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "disassembler": "AMD LLVM version 23.0.0git",
+            "disassembler": "AMD LLVM version 24.0.0git",
             "entry": "gemm",
             "generator": "tessera-opt",
             "identity": "kernel_code",
             "instruction_count": "11560",
             "instruction_stream_sha256": "cc3dbae2ae69ee17690586cf58d564f38579df06ab94c8ed1d49e074ceab9a33",
             "isa": "gfx1151",
-            "kernel_descriptor_sha256": "94ce3bee15c3e350affe823d852a2da697c9cb780c88d557626c5c358f482bf0",
+            "kernel_descriptor_sha256": "31403dd5a113c53de8c136c282a9742a8f3713241066b58031b98829830cd6b3",
             "normalization": "tessera.kernel_code.v2"
           }
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 0.020930875092744827,
+      "latency_ms": 0.02948866660396258,
       "op": "fused_region",
       "separation": {
         "factor": 2.0,
-        "margin": 0.9950528103394041,
-        "noise": 0.005429443273232668,
+        "margin": 0.9930105190785913,
+        "noise": 0.01671752974916645,
         "runner_up": "rocm_generic_hip",
         "separated": true
       },
@@ -18087,8 +18087,8 @@
         512
       ],
       "candidates": {
-        "rocm_generic_hip": 30.0028454803396,
-        "rocm_wmma_gemm": 5.557266005780548
+        "rocm_generic_hip": 27.705609507393092,
+        "rocm_wmma_gemm": 3.7489625028683804
       },
       "device": "rocm:gfx1151",
       "dtype": "f16",
@@ -18108,36 +18108,36 @@
           "rocm_wmma_gemm": {
             "data_sections": ".rodata:0",
             "data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "disassembler": "AMD LLVM version 23.0.0git",
+            "disassembler": "AMD LLVM version 24.0.0git",
             "entry": "gemm",
             "generator": "tessera-opt",
             "identity": "kernel_code",
             "instruction_count": "11560",
             "instruction_stream_sha256": "cc3dbae2ae69ee17690586cf58d564f38579df06ab94c8ed1d49e074ceab9a33",
             "isa": "gfx1151",
-            "kernel_descriptor_sha256": "94ce3bee15c3e350affe823d852a2da697c9cb780c88d557626c5c358f482bf0",
+            "kernel_descriptor_sha256": "31403dd5a113c53de8c136c282a9742a8f3713241066b58031b98829830cd6b3",
             "normalization": "tessera.kernel_code.v2"
           }
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 5.557266005780548,
+      "latency_ms": 3.7489625028683804,
       "op": "fused_region",
       "separation": {
         "factor": 2.0,
-        "margin": 0.8147753682422509,
-        "noise": 0.049489844213552306,
+        "margin": 0.86468579578197,
+        "noise": 0.04974489885807539,
         "runner_up": "rocm_generic_hip",
         "separated": true
       },
@@ -18153,8 +18153,8 @@
         512
       ],
       "candidates": {
-        "rocm_generic_hip": 26.647911666666666,
-        "rocm_wmma_gemm": 0.0299944169819355
+        "rocm_generic_hip": 24.96390166666667,
+        "rocm_wmma_gemm": 0.03843304142355919
       },
       "device": "rocm:gfx1151",
       "dtype": "f16",
@@ -18174,36 +18174,36 @@
           "rocm_wmma_gemm": {
             "data_sections": ".rodata:0",
             "data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "disassembler": "AMD LLVM version 23.0.0git",
+            "disassembler": "AMD LLVM version 24.0.0git",
             "entry": "gemm",
             "generator": "tessera-opt",
             "identity": "kernel_code",
             "instruction_count": "11560",
             "instruction_stream_sha256": "cc3dbae2ae69ee17690586cf58d564f38579df06ab94c8ed1d49e074ceab9a33",
             "isa": "gfx1151",
-            "kernel_descriptor_sha256": "94ce3bee15c3e350affe823d852a2da697c9cb780c88d557626c5c358f482bf0",
+            "kernel_descriptor_sha256": "31403dd5a113c53de8c136c282a9742a8f3713241066b58031b98829830cd6b3",
             "normalization": "tessera.kernel_code.v2"
           }
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 0.0299944169819355,
+      "latency_ms": 0.03843304142355919,
       "op": "fused_region",
       "separation": {
         "factor": 2.0,
-        "margin": 0.9988744177270951,
-        "noise": 0.017642220094088844,
+        "margin": 0.9984604553432095,
+        "noise": 0.012518598669447864,
         "runner_up": "rocm_generic_hip",
         "separated": true
       },
@@ -18219,8 +18219,8 @@
         1024
       ],
       "candidates": {
-        "rocm_generic_hip": 191.51312950998545,
-        "rocm_wmma_gemm": 9.450236015254632
+        "rocm_generic_hip": 178.23873649467714,
+        "rocm_wmma_gemm": 8.994793002784718
       },
       "device": "rocm:gfx1151",
       "dtype": "f16",
@@ -18240,36 +18240,36 @@
           "rocm_wmma_gemm": {
             "data_sections": ".rodata:0",
             "data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "disassembler": "AMD LLVM version 23.0.0git",
+            "disassembler": "AMD LLVM version 24.0.0git",
             "entry": "gemm",
             "generator": "tessera-opt",
             "identity": "kernel_code",
             "instruction_count": "21744",
             "instruction_stream_sha256": "97baa4c06a2cb0efcdf40d38e5ae578b43fa2468c990f9388a472d82582abb0c",
             "isa": "gfx1151",
-            "kernel_descriptor_sha256": "2f06167e17b310b74cc3fac5936993b705cdcae96fb891e6ce64919b82d12642",
+            "kernel_descriptor_sha256": "80c97e7272d224ed525802dfc9e2a8dbf6ba3e11b98fc1361c653d8448f1f13c",
             "normalization": "tessera.kernel_code.v2"
           }
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 9.450236015254632,
+      "latency_ms": 8.994793002784718,
       "op": "fused_region",
       "separation": {
         "factor": 2.0,
-        "margin": 0.9506548922288803,
-        "noise": 0.04308606060697738,
+        "margin": 0.949535139332334,
+        "noise": 0.022362107073156324,
         "runner_up": "rocm_generic_hip",
         "separated": true
       },
@@ -18285,8 +18285,8 @@
         1024
       ],
       "candidates": {
-        "rocm_generic_hip": 186.0744633333333,
-        "rocm_wmma_gemm": 0.17239800095558167
+        "rocm_generic_hip": 172.16034833333333,
+        "rocm_wmma_gemm": 0.17683129509290058
       },
       "device": "rocm:gfx1151",
       "dtype": "f16",
@@ -18306,36 +18306,36 @@
           "rocm_wmma_gemm": {
             "data_sections": ".rodata:0",
             "data_sha256": "8fb6043d6c9264c3f42cbd97d2f8c6ddecb1470812a26b8b31ce8e93ba225215",
-            "disassembler": "AMD LLVM version 23.0.0git",
+            "disassembler": "AMD LLVM version 24.0.0git",
             "entry": "gemm",
             "generator": "tessera-opt",
             "identity": "kernel_code",
             "instruction_count": "21744",
             "instruction_stream_sha256": "97baa4c06a2cb0efcdf40d38e5ae578b43fa2468c990f9388a472d82582abb0c",
             "isa": "gfx1151",
-            "kernel_descriptor_sha256": "2f06167e17b310b74cc3fac5936993b705cdcae96fb891e6ce64919b82d12642",
+            "kernel_descriptor_sha256": "80c97e7272d224ed525802dfc9e2a8dbf6ba3e11b98fc1361c653d8448f1f13c",
             "normalization": "tessera.kernel_code.v2"
           }
         },
         "toolchain": {
           "delegate": {},
-          "digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728",
+          "digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac",
           "family": "rocm",
           "schema": "tessera.toolchain_identity.v1",
           "toolchain": {
-            "hip": "7.15",
+            "hip": "7.17",
             "llvm_mlir": "23.1.1",
-            "rocm": "10.0"
+            "rocm": "10.2"
           }
         },
-        "toolchain_digest": "sha256:4f528f652905f48c0203aa4b177fea7d7180553b8b979264905508b62eb57728"
+        "toolchain_digest": "sha256:8a2769457525ccfca88c2ff38c611df3005a4b5555696c579045ec7510fe4dac"
       },
-      "latency_ms": 0.17239800095558167,
+      "latency_ms": 0.17683129509290058,
       "op": "fused_region",
       "separation": {
         "factor": 2.0,
-        "margin": 0.9990734999426184,
-        "noise": 0.011512148183132,
+        "margin": 0.9989728686262267,
+        "noise": 0.007482564515007646,
         "runner_up": "rocm_generic_hip",
         "separated": true
       },

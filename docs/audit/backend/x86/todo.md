@@ -6,6 +6,28 @@ owner: x86 backend
 target: x86_avx512
 scope: x86 AVX-512 implementation/proof; AMX retired (superseded by ACE)
 ---
+## X86-ISA-TIER-1 — x86 ISA tiers: three near-term slices, the full tier model deferred
+
+Owner: x86 backend / compiler foundation; sync `X86-ISA-TIER-2026-12-13`.
+Plan: [`docs/audit/compiler/X86_ISA_TIER_PLAN.md`](../../compiler/X86_ISA_TIER_PLAN.md)
+(state `open`; rescoped 2026-12-14).
+
+The default CPU `@jit` path (`tools/tessera-jit`) already builds for the host
+it runs on (`detectHost()`), so a named ISA tier waits until x86 code is
+compiled on one host and run on another; the `x86` target lane stays
+AVX-512-only because its only non-AVX-512 fleet host is the NVIDIA box. Open
+now: S1 — Super-Bear `build/` with `TESSERA_BUILD_X86_BACKEND=ON` and an x86
+pattern in `tests/_support/backend_absence.py`, so the ~670 Zen 2 x86 unit
+failures become named skips; S2 — delete the producer-less
+`avx512_gemm_microkernel`, `pack_b_panel` and `elementwise` directives and
+their #29 waivers; S3 — derive `tessera-jit`'s GEMM register tile from the host
+instead of the fixed `[8, 16, 16]`, which needs all 16 ymm on AVX2. Deferred
+work and the trigger for each are in the plan's §4.
+
+Sibling outcomes: ROCm, NVIDIA, Apple — **not applicable**; S1–S2 are x86
+build/Target IR changes. S3 touches the shared CPU JIT lane, so the arm64 Mac
+is measured as its own lane in S3, not assumed.
+
 ## E2E-REAL-6F-rank-dtype-less-2026-12-13 — a tensor annotation without a rank or dtype declares nothing
 
 Owner: **E2E-REAL-6F**; sync `E2E-REAL-6F-rank-dtype-less-2026-12-13`; log: [2026-12-13 entry](../../compiler/INTEGRATED_COMPILER_LOG.md#2026-12-13--e2e-real-6f-a-tensor-annotation-without-a-rank-or-dtype-declares-nothing).
@@ -13,7 +35,6 @@ Owner: **E2E-REAL-6F**; sync `E2E-REAL-6F-rank-dtype-less-2026-12-13`; log: [202
 Shared contract changed: a `@jit` parameter whose tensor annotation has no rank (`ts.f32`, bare `Tensor`) or no dtype (`Tensor["B", "D"]`) is undeclared, like an unannotated one, so a read of the compiled form before a call refuses with `JIT_UNSPECIALIZED_SIGNATURE` instead of returning an AST module over `?` types. Rank-0 annotations (`ts.f32[()]`, `"tensor<f32>"`) stay declared. Reading after a call, `fn.specialize(*examples)` or `fn.for_signature(*examples)` gives the compiled form.
 
 Outcome: **parity validated by the Zen 5 unit lanes (Princess-Luna, Tajasarus)**; no x86 lowering changed. Super-Bear (Zen 2) x86 unit tests fail only when `TESSERA_OPT` names a tessera-opt built without `tessera_x86` -- main fails the same 671 that way; with the box's normal environment they pass or skip.
-
 ## CONFORMANCE-HOST-PIN-2026-12-10 — the conformance dashboard's generic columns no longer follow the host's chip pin
 
 Owner: audit generator (`compiler/conformance_matrix.py`,

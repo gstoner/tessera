@@ -5,6 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from tessera.compiler.x86_native import unavailable_reason as _x86_unavailable_reason
+
 from tessera import runtime as rt
 from tessera.compiler.scheduled_matmul import find_tessera_opt
 from tessera.compiler.canonical_compile import canonical_compile
@@ -160,7 +162,7 @@ _PREDICATE_REFS = {
 }
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 @pytest.mark.parametrize("op_name", tuple(_UNARY_REFS))
 def test_elementwise_unary_descriptor_matches_oracle(op_name) -> None:
     rng = np.random.default_rng(8621)
@@ -169,7 +171,7 @@ def test_elementwise_unary_descriptor_matches_oracle(op_name) -> None:
     np.testing.assert_allclose(got, _UNARY_REFS[op_name](x), rtol=2e-6, atol=2e-6)
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 @pytest.mark.parametrize("op_name", tuple(_BINARY_REFS))
 def test_elementwise_binary_descriptor_matches_oracle(op_name) -> None:
     rng = np.random.default_rng(8622)
@@ -179,7 +181,7 @@ def test_elementwise_binary_descriptor_matches_oracle(op_name) -> None:
     np.testing.assert_allclose(got, _BINARY_REFS[op_name](a, b), rtol=2e-6, atol=2e-6)
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 @pytest.mark.parametrize("op_name", tuple(_PREDICATE_REFS))
 def test_elementwise_predicate_descriptor_matches_oracle(op_name) -> None:
     x = np.array([[0.0, np.nan, np.inf, -np.inf, 3.5] * 4], dtype=np.float32)

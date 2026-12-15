@@ -3,6 +3,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from tessera.compiler.x86_native import unavailable_reason as _x86_unavailable_reason
+
 from tessera import runtime as rt
 from tessera.compiler.graph_ir import GraphIRFunction, GraphIRModule, IRArg, IROp, IRType
 from tessera.compiler.x86_native import (
@@ -91,7 +93,7 @@ def _launch(module: GraphIRModule, a: np.ndarray, b: np.ndarray, output: np.ndar
     return output
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 def test_bf16_vnni_and_fp64_descriptors_execute_on_exact_host() -> None:
     rng = np.random.default_rng(8641)
     ml = pytest.importorskip("ml_dtypes")

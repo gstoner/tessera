@@ -13,7 +13,8 @@ def _runtime_or_skip():
 
     lib = rt._load_x86_elementwise()
     if lib is None or not hasattr(lib, "tessera_x86_kv_cache_read_f32"):
-        pytest.skip("native x86 KV-cache ABI is not built")
+        pytest.skip("native x86 KV-cache ABI is not built" if lib is not None
+                    else rt._x86_elementwise_unavailable_reason())
     return rt
 
 

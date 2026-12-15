@@ -47,7 +47,7 @@ def test_x86_ssm_bwd_executor_rejects_bad_arity():
 def _rt_or_skip():
     from tessera import runtime as rt
     if not rt._x86_elementwise_available():
-        pytest.skip("libtessera_x86_elementwise.so not built/loadable")
+        pytest.skip(rt._x86_elementwise_unavailable_reason())
     return rt
 
 

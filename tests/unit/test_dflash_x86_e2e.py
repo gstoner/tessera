@@ -25,7 +25,7 @@ def _x86_or_skip():
             or os.path.exists("/usr/bin/cc")):
         pytest.skip("no C toolchain")
     if rt._load_x86_elementwise() is None:
-        pytest.skip("libtessera_x86_elementwise.so not built")
+        pytest.skip(rt._x86_elementwise_unavailable_reason())
 
 
 def _weights(rng, d, hq, hkv, dh):

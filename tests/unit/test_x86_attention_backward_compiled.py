@@ -13,7 +13,7 @@ def _runtime():
     from tessera import runtime
 
     if not runtime._x86_elementwise_available():
-        pytest.skip("libtessera_x86_elementwise.so not built/loadable")
+        pytest.skip(runtime._x86_elementwise_unavailable_reason())
     return runtime
 
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pytest
+
+from tessera.compiler.x86_native import unavailable_reason as _x86_unavailable_reason
 import numpy as np
 import ctypes
 from typing import cast
@@ -99,7 +101,7 @@ def test_breadth_registry_is_total_for_inventory() -> None:
         assert next(arg for arg in spec.args if arg.name == "state").direction == "inout"
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 def test_breadth_registry_symbols_are_exported_by_exact_host_image() -> None:
     path = _library_path()
     assert path is not None
@@ -217,7 +219,7 @@ def _launch(package, values: dict[str, object]) -> dict[str, object]:
     return rt.launch(artifact, values)
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 def test_cohort3_gather_descriptor_executes_on_exact_host() -> None:
     source = np.ascontiguousarray([2.0, -1.0, 4.5, 8.0, 3.0], dtype=np.float32)
     indices = np.ascontiguousarray([4, 0, 3], dtype=np.int64)
@@ -236,7 +238,7 @@ def test_cohort3_gather_descriptor_executes_on_exact_host() -> None:
     np.testing.assert_array_equal(output, source[indices])
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 def test_cohort4_loss_and_stateful_cache_descriptors_execute_on_exact_host() -> None:
     prediction = np.ascontiguousarray([1.0, -2.0, 0.5, 4.0], dtype=np.float32)
     target = np.ascontiguousarray([0.0, -1.0, 1.5, 2.0], dtype=np.float32)
@@ -267,7 +269,7 @@ def test_cohort4_loss_and_stateful_cache_descriptors_execute_on_exact_host() -> 
     np.testing.assert_array_equal(cache[3:5], rows)
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 @pytest.mark.parametrize("family", ["gather", "pointwise_loss", "cholesky", "tri_solve"])
 def test_promoted_graph_breadth_executes_on_exact_host(family: str) -> None:
     module = _graph_module(family)

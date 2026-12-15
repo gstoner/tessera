@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tessera.compiler.x86_native import unavailable_reason as _x86_unavailable_reason
+
 from tessera import runtime as rt
 from tessera.compiler.driver import compile_graph_module
 from tessera.compiler.canonical_compile import canonical_compile
@@ -542,7 +544,7 @@ def test_x86_next_slices_package_typed_descriptors(monkeypatch, module, packager
         assert "tessera_attn.streaming_update" in package.backend_ir
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 def test_x86_attention_backward_consumes_shared_tensor_loops() -> None:
     graph_ir, semantic_ir = package_attention_backward_semantics(
         dims=(1, 4, 2, 8, 8, 16, 16),
@@ -563,7 +565,7 @@ def test_x86_attention_backward_consumes_shared_tensor_loops() -> None:
     )
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 @pytest.mark.parametrize("shape", [(1, 1), (3, 17), (4, 256)])
 def test_x86_softmax_descriptor_matches_oracle(shape) -> None:
     package = package_softmax(_softmax_module(shape), pipeline_name="tessera-lower-to-x86")
@@ -582,7 +584,7 @@ def test_x86_softmax_descriptor_matches_oracle(shape) -> None:
     np.testing.assert_allclose(output, expected, rtol=2e-6, atol=2e-6)
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 @pytest.mark.parametrize("kind", ["sum", "mean", "max"])
 def test_x86_reduction_descriptor_matches_oracle(kind) -> None:
     module = _reduction_module(shape=(5, 257), kind=kind, keepdims=True)
@@ -601,7 +603,7 @@ def test_x86_reduction_descriptor_matches_oracle(kind) -> None:
     np.testing.assert_allclose(output, expected, rtol=2e-5, atol=2e-5)
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 @pytest.mark.parametrize("shape", [(1, 1, 1), (5, 17, 9), (16, 31, 19)])
 def test_x86_matmul_descriptor_matches_oracle(shape) -> None:
     package = package_matmul(_matmul_module(shape), pipeline_name="tessera-lower-to-x86")
@@ -638,7 +640,7 @@ def _attention_oracle(q, key, value, *, scale, bias=None, window=-1, softcap=0.0
     return np.einsum("bhqk,bhkd->bhqd", weights, value)
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 @pytest.mark.parametrize("extended", [False, True])
 def test_x86_attention_descriptor_matches_oracle(extended) -> None:
     module = _attention_module(extended=extended)
@@ -692,6 +694,7 @@ def test_no_avx512_test_gates_on_the_isa_family_instead_of_the_feature() -> None
     capability = (
         "hardware_avx512", "tools_available", "tools_available_for_architecture",
         "host_supports_architecture", "avx512_is_plausibly_present",
+        "unavailable_reason_for_architecture",
     )
     offenders: list[str] = []
     for path in sorted(Path(__file__).parent.glob("test_*.py")):

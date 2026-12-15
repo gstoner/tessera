@@ -9,9 +9,15 @@
 //     operands never came from a tile load. This is the property that makes a
 //     Target IR dialect worth having: a substring test cannot check it.
 //
-//   * DIRECTIVE ops (`avx512_gemm_microkernel`, `elementwise`, `abi_call`)
-//     are attr-dict markers that fix placement and configuration without
-//     carrying values -- the same shape ROCm uses for `wmma_gemm`.
+//   * DIRECTIVE ops (`abi_call`, `kernel`, ...) are attr-dict markers that
+//     fix placement and configuration without carrying values -- the same
+//     shape ROCm uses for `wmma_gemm`.
+//
+// Removed 2026-12-14 (X86-ISA-TIER-1 S2, Decision #29): the producer-less
+// directives `avx512_gemm_microkernel`, `pack_b_panel` and `elementwise`.
+// Nothing emitted them; `TileToX86Pass` lowers to `func.call` + `abi_call`
+// and the Python emitter uses `kernel`. Re-add an AVX-512 op only with its
+// producer and consumer (see docs/audit/compiler/X86_ISA_TIER_PLAN.md).
 //
 //===----------------------------------------------------------------------===//
 
@@ -91,44 +97,6 @@ def X86_AmxDpbusdOp : TesseraX86_Op<"amx_dpbusd"> {
   let results = (outs X86_TileType:$res);
   let assemblyFormat =
     "$a `,` $b `,` $acc attr-dict `:` type($a) `,` type($b) `,` type($acc) `->` type($res)";
-}
-
-//===----------------------------------------------------------------------===//
-// AVX-512 -- the directive layer
-//===----------------------------------------------------------------------===//
-
-def X86_Avx512GemmMicrokernelOp : TesseraX86_Op<"avx512_gemm_microkernel"> {
-  let summary = "An AVX-512 register-blocked GEMM microkernel to realize";
-  let description = [{
-    The x86 analog of `tessera_rocm.wmma_gemm`: a matmul *directive* naming the
-    register-blocked microkernel shape (`m` x `n` accumulator tile over a `k`
-    loop) rather than authored vector IR. AVX-512 is the lane that actually
-    executes on the current fleet (Zen 5 has AVX-512, no AMX).
-  }];
-  let arguments = (ins StrAttr:$name, I64Attr:$m, I64Attr:$n, I64Attr:$k,
-                       DefaultValuedAttr<StrAttr, "\"f32\"">:$dtype);
-  let assemblyFormat = "attr-dict";
-}
-
-def X86_PackBPanelOp : TesseraX86_Op<"pack_b_panel"> {
-  let summary = "Pack a B panel into the microkernel's expected layout";
-  let description = [{
-    The classic GEMM B-panel pack. Explicit in the IR because packing is a real
-    cost the scheduler must be able to see and hoist, not an implementation
-    detail hidden inside a shim call.
-  }];
-  let arguments = (ins StrAttr:$name, I64Attr:$kc, I64Attr:$nc,
-                       DefaultValuedAttr<StrAttr, "\"f32\"">:$dtype);
-  let assemblyFormat = "attr-dict";
-}
-
-def X86_ElementwiseOp : TesseraX86_Op<"elementwise"> {
-  let summary = "Hardware-free marker for a pointwise/elementwise op on x86";
-  let description = [{
-    The generic pointwise node, mirroring `tessera_rocm.elementwise`. Attributes
-    record the originating Graph IR op and the ISA level.
-  }];
-  let assemblyFormat = "attr-dict";
 }
 
 //===----------------------------------------------------------------------===//

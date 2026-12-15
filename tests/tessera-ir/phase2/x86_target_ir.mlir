@@ -46,21 +46,6 @@ module attributes {tessera.ir.level = "target", tessera.target = "x86"} {
     return
   }
 
-  // The AVX-512 lane — the one that actually executes on this fleet.
-  // CHECK-LABEL: func.func @avx512_gemm
-  func.func @avx512_gemm() {
-    // CHECK: tessera_x86.pack_b_panel
-    // CHECK-SAME: kc = 256
-    "tessera_x86.pack_b_panel"() {name = "pack_b", kc = 256 : i64, nc = 64 : i64,
-                                 dtype = "f32"} : () -> ()
-    // CHECK: tessera_x86.avx512_gemm_microkernel
-    // CHECK-SAME: m = 6
-    "tessera_x86.avx512_gemm_microkernel"() {name = "ukernel", m = 6 : i64,
-                                             n = 16 : i64, k = 256 : i64,
-                                             dtype = "f32"} : () -> ()
-    return
-  }
-
   // The shim boundary is MODELLED, not hidden. As a bare `func.call` it was
   // invisible to any x86-specific analysis — which is why x86 looked like it
   // needed no Target IR at all.
@@ -70,9 +55,6 @@ module attributes {tessera.ir.level = "target", tessera.target = "x86"} {
     // CHECK-SAME: symbol = "tessera_x86_sgemm"
     "tessera_x86.abi_call"() {symbol = "tessera_x86_sgemm",
                               abi = "tessera_x86_c"} : () -> ()
-    // CHECK: tessera_x86.elementwise
-    "tessera_x86.elementwise"() {source = "tessera.gelu",
-                                 isa = "avx512"} : () -> ()
     return
   }
 }

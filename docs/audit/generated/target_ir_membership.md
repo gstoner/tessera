@@ -25,13 +25,13 @@ dropped) and Decision #21a (a semantic key never defaults), violated
 by construction rather than by mistake. Such an op satisfies #19's
 membership test on paper and carries nothing in practice.
 
-**58 of 162 ops require the contract they carry.**
+**56 of 159 ops require the contract they carry.**
 
 | Backend | requires | optional-only | no contract |
 |---|---|---|---|
 | `nvidia` | 7 | 21 | 2 |
 | `rocm` | 39 | 49 | 0 |
-| `x86` | 5 | 0 | 8 |
+| `x86` | 3 | 0 | 7 |
 | `apple` | 7 | 12 | 12 |
 
 ## What this means for the operator expansion
@@ -53,7 +53,6 @@ Apple is the sharpest case — 7 of 31 ops require their contract and 12 carry n
 | `x86` | `amx_tile_zero` |
 | `x86` | `amx_dpbf16ps` |
 | `x86` | `amx_dpbusd` |
-| `x86` | `elementwise` |
 | `x86` | `kernel` |
 | `x86` | `kv_cache_read` |
 | `x86` | `unsupported` |

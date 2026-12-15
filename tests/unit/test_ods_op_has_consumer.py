@@ -99,9 +99,6 @@ _R_ARCH = ("architecture-search (`tessera.arch.*`) Graph op; neither the Python 
            "`tessera.arch` surface nor any pass names it statically")
 _R_AMX = ("retired AMX ISA contract (Decision #19: AMX is a dead end, superseded by "
           "ACE); kept as an IR contract with no producer and no `amx.*` lowering")
-_R_X86_DIRECTIVE = ("x86 Target IR directive with no producer: `TileToX86Pass` lowers to "
-                    "`func.call` on the C shim and the Python x86 emitter emits "
-                    "`tessera_x86.kernel`; named only by `x86_target_ir.mlir`")
 _R_NVIDIA = ("sm_120 differentiation Target IR op named only by "
              "`sm120_differentiation_target_ir.mlir`; no C++ or Python producer")
 _R_EBM_GRAPH = ("Graph-level EBM op: the Python `tessera.ebm` surface and the "
@@ -215,14 +212,11 @@ _WAIVED: dict[str, Waiver] = {
         "tessera_x86.amx_tile_load", "tessera_x86.amx_tile_store",
         "tessera_x86.amx_tile_zero", "tessera_x86.amx_dpbf16ps")},
     "tessera_x86.amx_dpbusd": Waiver("unreferenced", "#29", _R_AMX),
-    **{name: Waiver("fixture_only", "#29", _R_X86_DIRECTIVE) for name in (
-        "tessera_x86.avx512_gemm_microkernel", "tessera_x86.pack_b_panel",
-        "tessera_x86.elementwise")},
 }
 
 #: The waiver may only shrink: lower this with every entry removed. Raising it
 #: is visible in review and needs a reason in the PR.
-_WAIVER_CEILING = 73
+_WAIVER_CEILING = 70
 
 #: History (the ratchet this replaced): on 2026-09-27 seven `tessera.neighbors.*`
 #: names were declared by two ODS records -- `TesseraOps.td` (the live ones:
@@ -313,7 +307,8 @@ def test_scan_parses_every_ods_form() -> None:
 # 701 -> 703: Graph tessera.count_nonzero and tessera.top_k (Apple GPU descriptors).
 # 706 -> 707: schedule.argreduce (AR-DECODE-PROGRAM-1 S1b, sm_120 row argmax).
 # 707 -> 709: schedule.embedding_gather and tile.embedding_gather_kernel (AR-DECODE S1c).
-_DECLARED_OP_RECORDS = 709
+# 709 -> 706: X86-ISA-TIER-1 S2 deleted three producer-less tessera_x86 directives.
+_DECLARED_OP_RECORDS = 706
 
 
 def test_scan_calls_a_known_consumed_op_consumed() -> None:

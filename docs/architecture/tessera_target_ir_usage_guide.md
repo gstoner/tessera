@@ -245,8 +245,9 @@ func.call @tessera_x86_epilogue_bias_gelu_fp32(%c_ptr, %bias_ptr, %M, %N)
 
 The `tessera_x86` dialect
 (`src/compiler/codegen/tessera_x86_backend/include/TesseraX86/IR/TesseraX86Ops.td`)
-also declares `avx512_gemm_microkernel`, `pack_b_panel`, `elementwise`,
-`kernel`, and the AMX `amx_tile_*` / `amx_dp*` ops. The pass can still select
+also declares `kernel`, `abi_call` and the AMX `amx_tile_*` / `amx_dp*` ops
+(the producer-less `avx512_gemm_microkernel`, `pack_b_panel` and `elementwise`
+directives were deleted 2026-12-14, X86-ISA-TIER-1 S2). The pass can still select
 `tessera_x86_amx_gemm_bf16`, but AMX is a retired target with no fleet
 hardware; native x86 proof means AVX-512 on the Zen 5 hosts. See
 `docs/audit/backend/x86/todo.md` for what is proven.

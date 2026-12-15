@@ -676,6 +676,26 @@ def has_clifford() -> bool:
     return bool(sym())
 
 
+def register_tile(elem_bits: int = 32) -> tuple[int, int, int]:
+    """The ``(M, N, K)`` matmul register tile the opt-in vectorize lane
+    (``TESSERA_JIT_VECTORIZE``) uses on this host for an accumulator of
+    ``elem_bits`` bits; ``TESSERA_JIT_REG_TILES`` overrides it.
+
+    Raises :class:`TesseraJitError` when the library is missing or predates
+    the query (rebuild ``libtessera_jit``)."""
+    lib = _load()
+    sym = getattr(lib, "tessera_jit_register_tile", None)
+    if sym is None:
+        raise TesseraJitError(
+            "libtessera_jit predates tessera_jit_register_tile; rebuild it")
+    sym.restype = ctypes.c_int
+    sym.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_int64)]
+    out = (ctypes.c_int64 * 3)()
+    if sym(int(elem_bits), out) != 0:
+        raise TesseraJitError("tessera_jit_register_tile failed")
+    return int(out[0]), int(out[1]), int(out[2])
+
+
 #: The Clifford ops the JIT lane lowers (W6.4): arity and whether the result
 #: is one scalar per multivector (typed `[..., 1]` in IR, squeezed on return).
 CLIFFORD_JIT_OPS: dict[str, tuple[int, bool]] = {

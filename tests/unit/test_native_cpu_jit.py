@@ -389,6 +389,74 @@ def test_vectorize_lane_correct_in_and_out_of_envelope(monkeypatch):
     np.testing.assert_allclose(out, a @ b + c, rtol=1e-3, atol=1e-3)
 
 
+def _host_vector_model() -> tuple[int, int] | None:
+    """(vector bits, register count) as tessera_jit models this host."""
+    import platform
+
+    machine = platform.machine().lower()
+    if machine in ("arm64", "aarch64"):
+        return 128, 32
+    if machine in ("x86_64", "amd64"):
+        try:
+            with open("/proc/cpuinfo", encoding="utf-8") as fh:
+                flags = next((ln.split(":", 1)[1].split() for ln in fh
+                              if ln.startswith("flags")), [])
+        except OSError:
+            return None
+        if "avx512f" in flags:
+            return 512, 32
+        if "avx" in flags:
+            return 256, 16
+        return 128, 16
+    return None
+
+
+def test_register_tile_fits_the_host_register_file(monkeypatch):
+    """X86-ISA-TIER-1 S3: the vectorize lane's matmul register tile keeps
+    its accumulators, the B vectors and one broadcast inside the register
+    file, with M a power of two (a non-dividing M makes dynamic slices and
+    drops the lane to scalar loops). AVX-512 keeps the old [8, 16, 16];
+    AVX2 and NEON shrink M to 4."""
+    monkeypatch.delenv("TESSERA_JIT_REG_TILES", raising=False)
+    model = _host_vector_model()
+    if model is None:
+        pytest.skip("this host's vector model is not one tessera_jit derives")
+    vbits, regs = model
+    expected = {(512, 32): (8, 16, 16), (256, 16): (4, 16, 16),
+                (128, 32): (4, 16, 16), (128, 16): (2, 16, 16)}[model]
+    assert jb.register_tile(32) == expected
+    m, n, _k = jb.register_tile(32)
+    b_vectors = -(-n // (vbits // 32))
+    assert m * b_vectors + b_vectors + 1 <= regs
+    assert m & (m - 1) == 0
+
+
+def test_register_tile_override_runs_correctly(monkeypatch):
+    """``TESSERA_JIT_REG_TILES`` pins the tile (the paired A/B timing uses
+    it); every pinned tile must still give the numpy result."""
+    monkeypatch.setenv("TESSERA_JIT_VECTORIZE", "1")
+    # The compile cache is keyed on MLIR text alone, so without this every
+    # tile after the first would reuse the first tile's engine.
+    monkeypatch.setattr(jb, "_CACHE_ENABLED", False)
+    rng = np.random.default_rng(1)
+    S = 128
+    a = rng.standard_normal((S, S)).astype(np.float32)
+    b = rng.standard_normal((S, S)).astype(np.float32)
+    c = rng.standard_normal((S, S)).astype(np.float32)
+    for tile in ("8,16,16", "4,16,16", "8,8,16"):
+        monkeypatch.setenv("TESSERA_JIT_REG_TILES", tile)
+        assert jb.register_tile(32) == tuple(int(x) for x in tile.split(","))
+        def prog(x, y, z):
+            return ts.ops.add(ts.ops.matmul(x, y), z)
+
+        fn = ts.jit(target="cpu")(prog)
+        n0, c0 = jb.invocation_count(), jb.compile_count()
+        out = np.asarray(fn(a, b, c))
+        assert jb.invocation_count() == n0 + 1, tile
+        assert jb.compile_count() > c0, f"{tile}: no fresh compile"
+        np.testing.assert_allclose(out, a @ b + c, rtol=1e-3, atol=1e-3)
+
+
 def test_vectorize_env_does_not_break_non_matmul_modules(monkeypatch):
     """With the lane opt-in set, a module with no matmul must compile and run
     through the scalar pipeline (the transform's empty matmul match used to

@@ -20,5 +20,5 @@
     "native_lowering": 0,
     "schedule_tile": 37
   },
-  "target_ops_without_required_contract": 104
+  "target_ops_without_required_contract": 103
 }

@@ -494,3 +494,149 @@ def test_vectorize_env_does_not_break_non_matmul_modules(monkeypatch):
     out = jb.jit_add(a, b)
     assert jb.invocation_count() == n0 + 1
     np.testing.assert_array_equal(out, a + b)
+
+
+# ── explicit codegen target (X86-ISA-TIER-1 V1) ─────────────────────────────
+#
+# TESSERA_JIT_TARGET=x86-64[-v2|-v3|-v4] compiles for that level instead of
+# the host. A v4 (Zen 5) host runs v3 code, so each level a host supports must
+# give the numpy result there; a level it lacks must be refused with the
+# missing features named. Only a host WITHOUT AVX-512 (Super-Bear) can show
+# that v3 code runs where v4 is absent, and only the generated object can show
+# a v3 build on a v4 host carries no AVX-512 (Decision #19's standing lesson).
+
+_LEVELS = ("x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4")
+_LEVEL_TILE = {"x86-64": (2, 16, 16), "x86-64-v2": (2, 16, 16),
+               "x86-64-v3": (4, 16, 16), "x86-64-v4": (8, 16, 16)}
+
+
+def _host_x86_level():
+    """This host's x86-64 level, or None off x86_64."""
+    import platform
+
+    from tessera.compiler import toolchain_identity as TI
+
+    components = TI.cpu_identity_components(platform.machine(), TI._host_cpu_facts())
+    if components["cpu_machine"] != "x86_64":
+        return None
+    level = components["cpu_level"]
+    return level if level in _LEVELS else None
+
+
+def _objdump():
+    import shutil
+
+    for name in ("llvm-objdump", "llvm-objdump-23", "objdump"):
+        if path := shutil.which(name):
+            return path
+    for path in ("/usr/lib/llvm-23/bin/llvm-objdump",
+                 "/opt/homebrew/opt/llvm/bin/llvm-objdump"):
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def _vectorized_matmul(monkeypatch, level, dump=None):
+    """Compile and run a vectorized f32 matmul+add at *level*; returns the
+    compile-count delta. Asserts the numpy result."""
+    monkeypatch.setenv("TESSERA_JIT_VECTORIZE", "1")
+    monkeypatch.delenv("TESSERA_JIT_REG_TILES", raising=False)
+    monkeypatch.setenv("TESSERA_JIT_TARGET", level)
+    if dump is not None:
+        monkeypatch.setenv("TESSERA_JIT_OBJECT_DUMP", str(dump))
+    rng = np.random.default_rng(7)
+    a = rng.standard_normal((64, 64)).astype(np.float32)
+    b = rng.standard_normal((64, 64)).astype(np.float32)
+    c = rng.standard_normal((64, 64)).astype(np.float32)
+
+    def prog(x, y, z):
+        return ts.ops.add(ts.ops.matmul(x, y), z)
+
+    fn = ts.jit(target="cpu")(prog)
+    n0, c0 = jb.invocation_count(), jb.compile_count()
+    out = np.asarray(fn(a, b, c))
+    assert jb.invocation_count() == n0 + 1, f"{level}: did not run through the JIT"
+    np.testing.assert_allclose(out, a @ b + c, rtol=1e-3, atol=1e-3)
+    return jb.compile_count() - c0
+
+
+def test_jit_target_defaults_to_the_host(monkeypatch):
+    monkeypatch.delenv("TESSERA_JIT_TARGET", raising=False)
+    target = jb.jit_target()
+    assert (target.name, target.cpu, target.error) == ("host", "", "")
+    monkeypatch.setenv("TESSERA_JIT_TARGET", "host")
+    assert jb.jit_target() == target
+
+
+def test_unknown_jit_target_is_refused(monkeypatch):
+    monkeypatch.setenv("TESSERA_JIT_TARGET", "x86-64-v9")
+    assert "not a known target" in jb.jit_target().error
+    with pytest.raises(jb.TesseraJitError, match="not a known target"):
+        jb.jit_add(_f32(2, 3), _f32(2, 3))
+
+
+@pytest.mark.parametrize("level", _LEVELS)
+def test_each_x86_level_runs_or_is_refused_by_name(monkeypatch, level):
+    host = _host_x86_level()
+    monkeypatch.setenv("TESSERA_JIT_TARGET", level)
+    target = jb.jit_target()
+    if host is None:
+        assert "needs an x86_64 host" in target.error
+        with pytest.raises(jb.TesseraJitError, match="needs an x86_64 host"):
+            jb.jit_add(_f32(2, 3), _f32(2, 3))
+        return
+    if _LEVELS.index(level) > _LEVELS.index(host):
+        assert "lacks" in target.error, target
+        with pytest.raises(jb.TesseraJitError, match="lacks"):
+            jb.jit_add(_f32(2, 3), _f32(2, 3))
+        return
+    assert (target.name, target.cpu, target.error) == (level, level, "")
+    assert jb.register_tile(32) == _LEVEL_TILE[level]
+    _vectorized_matmul(monkeypatch, level)
+
+
+def test_v3_build_carries_no_avx512(monkeypatch, tmp_path):
+    """On a v4 host a v3 build must contain no zmm register, while the v4
+    build of the same module does (which shows the check can see AVX-512)."""
+    host = _host_x86_level()
+    if host is None or _LEVELS.index(host) < _LEVELS.index("x86-64-v3"):
+        pytest.skip(f"this host ({host or 'not x86_64'}) cannot run x86-64-v3 code")
+    objdump = _objdump()
+    if objdump is None:
+        pytest.skip("no objdump/llvm-objdump to read the generated object")
+    import subprocess
+
+    def zmm_in(level):
+        dump = tmp_path / f"{level}.o"
+        assert _vectorized_matmul(monkeypatch, level, dump) == 1, "expected a fresh compile"
+        assert dump.is_file() and dump.stat().st_size > 0, "no object was written"
+        text = subprocess.run([objdump, "-d", str(dump)], capture_output=True,
+                              text=True, check=True).stdout
+        assert "vfmadd" in text or "vmul" in text, "object holds no vector math"
+        return "zmm" in text
+
+    assert not zmm_in("x86-64-v3"), "x86-64-v3 build contains AVX-512 (zmm)"
+    if host == "x86-64-v4":
+        assert zmm_in("x86-64-v4"), "x86-64-v4 build has no zmm: the check sees nothing"
+
+
+def test_jit_target_splits_the_compile_cache(monkeypatch):
+    monkeypatch.setattr(jb, "_CACHE_ENABLED", True)
+    a = _f32(11, 19)
+    b = _f32(11, 19)
+
+    def run(target):
+        if target is None:
+            monkeypatch.delenv("TESSERA_JIT_TARGET", raising=False)
+        else:
+            monkeypatch.setenv("TESSERA_JIT_TARGET", target)
+        c0 = jb.compile_count()
+        np.testing.assert_array_equal(jb.jit_add(a, b), a + b)
+        return jb.compile_count() - c0
+
+    run(None)
+    assert run(None) == 0
+    assert run("host") == 1, "an explicit target is a different cache entry"
+    host = _host_x86_level()
+    if host is not None:
+        assert run(host) == 1

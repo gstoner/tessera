@@ -27,6 +27,7 @@ import glob
 import os
 import re
 import sys
+from dataclasses import dataclass
 from typing import Any, Optional, Sequence, TypeAlias
 
 import numpy as np
@@ -372,13 +373,18 @@ import threading  # noqa: E402
 # tests presence for ``TESSERA_JIT_VECTORIZE``, so the key records "unset" as
 # ``None``, distinct from any value, including "" and "0".
 # ``TESSERA_JIT_TRACE`` and ``TESSERA_JIT_DUMP`` only print IR and stay out.
-# `test_native_cpu_jit.py` fails if the C++ source reads a ``TESSERA_JIT_*``
+# ``TESSERA_JIT_TARGET`` picks the code's ISA level (V1), so it is in the key.
+# ``TESSERA_JIT_OBJECT_DUMP`` changes no code but writes the object only when a
+# compile happens, so it is keyed too: a new dump path compiles and writes.
+# `test_jit_cache_env_key.py` fails if the C++ source reads a ``TESSERA_JIT_*``
 # variable that is in neither list.
 _CODEGEN_ENV_VARS: tuple[str, ...] = (
     "TESSERA_JIT_VECTORIZE",
     "TESSERA_JIT_VECTORIZE_MAXDIM",
     "TESSERA_JIT_CACHE_TILES",
     "TESSERA_JIT_REG_TILES",
+    "TESSERA_JIT_TARGET",
+    "TESSERA_JIT_OBJECT_DUMP",
 )
 _DIAGNOSTIC_ENV_VARS: tuple[str, ...] = ("TESSERA_JIT_TRACE", "TESSERA_JIT_DUMP")
 
@@ -724,6 +730,41 @@ def register_tile(elem_bits: int = 32) -> tuple[int, int, int]:
     if sym(int(elem_bits), out) != 0:
         raise TesseraJitError("tessera_jit_register_tile failed")
     return int(out[0]), int(out[1]), int(out[2])
+
+
+@dataclass(frozen=True)
+class JitTarget:
+    """What the CPU JIT compiles for now (``TESSERA_JIT_TARGET``).
+
+    ``name`` is ``"host"`` or an x86-64 psABI level; ``cpu`` is the level
+    handed to LLVM (empty for the detected host); ``vector_bits`` is the
+    register width the vectorize lane plans for; ``error`` is non-empty when
+    this host cannot run code for the requested target, in which case every
+    compile is refused with that message."""
+
+    name: str
+    cpu: str
+    vector_bits: int
+    error: str
+
+
+def jit_target() -> JitTarget:
+    """The CPU JIT's current codegen target (X86-ISA-TIER-1 V1).
+
+    Raises :class:`TesseraJitError` when the library is missing or predates
+    the query (rebuild ``libtessera_jit``)."""
+    lib = _load()
+    sym = getattr(lib, "tessera_jit_target_info", None)
+    if sym is None:
+        raise TesseraJitError(
+            "libtessera_jit predates tessera_jit_target_info; rebuild it")
+    sym.restype = ctypes.c_char_p
+    sym.argtypes = []
+    raw = sym()
+    if raw is None:
+        raise TesseraJitError("tessera_jit_target_info returned null")
+    name, cpu, bits, error = raw.decode("utf-8").split(";", 3)
+    return JitTarget(name=name, cpu=cpu, vector_bits=int(bits), error=error)
 
 
 #: The Clifford ops the JIT lane lowers (W6.4): arity and whether the result

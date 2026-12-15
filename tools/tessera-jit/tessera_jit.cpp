@@ -497,7 +497,50 @@ struct HostVectorModel {
   unsigned registers = 0;
 };
 
-static HostVectorModel hostVectorModel() {
+// ── codegen target (X86-ISA-TIER-1 V1) ─────────────────────────────────────
+//
+// TESSERA_JIT_TARGET selects what the JIT generates code for:
+//   unset or "host"  — the running CPU (JITTargetMachineBuilder::detectHost),
+//                      the behaviour before this option existed;
+//   "x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4"
+//                    — that x86-64 psABI level and nothing above it, so code
+//                      compiled on a Zen 5 host at x86-64-v3 contains no
+//                      AVX-512 and runs on any AVX2 host.
+// An explicit level is only compiled on a host that can run it: a missing
+// feature refuses the compile with the features named, never a SIGILL later.
+// The level drives both the LLVM optimizer's cost model and the code
+// generator (one TargetMachine for both), and the vectorize lane's register
+// tile.
+struct JitTarget {
+  std::string name;  // "host" or the level
+  std::string cpu;   // empty: detect the host
+  HostVectorModel model;
+  std::string error; // non-empty: refuse the compile
+};
+
+struct X86Level {
+  const char *name;
+  unsigned vectorBits;
+  unsigned registers;
+  // LLVM feature names this level adds over the previous one.
+  std::vector<llvm::StringRef> adds;
+};
+
+static const std::vector<X86Level> &x86Levels() {
+  static const std::vector<X86Level> levels = {
+      {"x86-64", 128, 16, {"sse2"}},
+      {"x86-64-v2", 128, 16,
+       {"cx16", "sahf", "popcnt", "sse3", "ssse3", "sse4.1", "sse4.2"}},
+      {"x86-64-v3", 256, 16,
+       {"avx", "avx2", "bmi", "bmi2", "f16c", "fma", "lzcnt", "movbe",
+        "xsave"}},
+      {"x86-64-v4", 512, 32,
+       {"avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"}},
+  };
+  return levels;
+}
+
+static HostVectorModel detectedHostVectorModel() {
   HostVectorModel h;
   llvm::Triple triple(llvm::sys::getProcessTriple());
   llvm::StringMap<bool> features = llvm::sys::getHostCPUFeatures();
@@ -522,6 +565,55 @@ static HostVectorModel hostVectorModel() {
   }
   return h;
 }
+
+static JitTarget selectedTarget() {
+  JitTarget t;
+  const char *e = ::getenv("TESSERA_JIT_TARGET");
+  std::string requested = e ? std::string(e) : std::string();
+  if (requested.empty() || requested == "host") {
+    t.name = "host";
+    t.model = detectedHostVectorModel();
+    return t;
+  }
+  t.name = requested;
+  const auto &levels = x86Levels();
+  size_t index = levels.size();
+  for (size_t i = 0; i < levels.size(); ++i)
+    if (requested == levels[i].name)
+      index = i;
+  if (index == levels.size()) {
+    t.error = "TESSERA_JIT_TARGET='" + requested +
+              "' is not a known target (host, x86-64, x86-64-v2, "
+              "x86-64-v3, x86-64-v4)";
+    return t;
+  }
+  llvm::Triple triple(llvm::sys::getProcessTriple());
+  if (triple.getArch() != llvm::Triple::x86_64) {
+    t.error = "TESSERA_JIT_TARGET=" + requested + " needs an x86_64 host; "
+              "this host is " + triple.getArchName().str();
+    return t;
+  }
+  llvm::StringMap<bool> features = llvm::sys::getHostCPUFeatures();
+  std::string missing;
+  for (size_t i = 0; i <= index; ++i)
+    for (llvm::StringRef f : levels[i].adds) {
+      auto it = features.find(f);
+      if (it == features.end() || !it->second)
+        missing += (missing.empty() ? "" : ", ") + f.str();
+    }
+  if (!missing.empty()) {
+    t.error = "TESSERA_JIT_TARGET=" + requested +
+              ": this host's CPU lacks " + missing +
+              ", so code for that level cannot run here";
+    return t;
+  }
+  t.cpu = levels[index].name;
+  t.model.vectorBits = levels[index].vectorBits;
+  t.model.registers = levels[index].registers;
+  return t;
+}
+
+static HostVectorModel hostVectorModel() { return selectedTarget().model; }
 
 static RegisterTile registerTileFor(const HostVectorModel &h,
                                     unsigned elemBits) {
@@ -1072,6 +1164,18 @@ int tessera_jit_register_tile(int elem_bits, int64_t *out) {
   return 0;
 }
 
+// The codegen target this library would compile for now (TESSERA_JIT_TARGET):
+// "<name>;<cpu>;<vector bits>;<error>" — cpu empty for the detected host,
+// error empty when the target can be compiled here. Valid until the next
+// tessera_jit_* call on this thread.
+const char *tessera_jit_target_info(void) {
+  thread_local std::string storage;
+  JitTarget t = selectedTarget();
+  storage = t.name + ";" + t.cpu + ";" + std::to_string(t.model.vectorBits) +
+            ";" + t.error;
+  return storage.c_str();
+}
+
 int tessera_jit_has_clifford(void) {
 #ifdef TESSERA_JIT_HAVE_CLIFFORD
   return 1;
@@ -1086,6 +1190,11 @@ int tessera_jit_has_clifford(void) {
 void *tessera_jit_compile(const char *mlir_text) {
   g_lastError.clear();
   ensureNativeTargetInit();
+  const JitTarget target = selectedTarget();
+  if (!target.error.empty()) {
+    setError("tessera_jit: " + target.error);
+    return nullptr;
+  }
   auto jm = std::make_unique<JitModule>();
 
   DialectRegistry registry;
@@ -1188,8 +1297,27 @@ void *tessera_jit_compile(const char *mlir_text) {
   // the native CPU (apple-m1…) + features (NEON/FMA) so -O3 vectorizes for the
   // host. The TM must outlive ExecutionEngine::create (the transformer runs
   // synchronously inside it); this local does.
+  //
+  // With an explicit TESSERA_JIT_TARGET level, the same TargetMachine is also
+  // handed to ExecutionEngine::create so the code generator emits that level
+  // too; a TargetMachine used only by the optimizer would leave ORC's own
+  // detectHost() machine generating host code.
   std::unique_ptr<llvm::TargetMachine> hostTM;
-  if (auto tmb = llvm::orc::JITTargetMachineBuilder::detectHost()) {
+  std::unique_ptr<llvm::TargetMachine> codegenTM;
+  if (!target.cpu.empty()) {
+    llvm::orc::JITTargetMachineBuilder tmb{
+        llvm::Triple(llvm::sys::getProcessTriple())};
+    tmb.setCPU(target.cpu);
+    for (auto *slot : {&hostTM, &codegenTM}) {
+      auto tmOrErr = tmb.createTargetMachine();
+      if (!tmOrErr) {
+        setError("tessera_jit: cannot build a TargetMachine for " +
+                 target.cpu + ": " + llvm::toString(tmOrErr.takeError()));
+        return nullptr;
+      }
+      *slot = std::move(*tmOrErr);
+    }
+  } else if (auto tmb = llvm::orc::JITTargetMachineBuilder::detectHost()) {
     if (auto tmOrErr = tmb->createTargetMachine())
       hostTM = std::move(*tmOrErr);
     else
@@ -1205,9 +1333,14 @@ void *tessera_jit_compile(const char *mlir_text) {
                                                           /*sizeLevel=*/0,
                                                           /*targetMachine=*/hostTM.get());
   opts.transformer = optimizingTransformer;
-  auto expectedEngine = ExecutionEngine::create(*jm->module, opts);
+  const char *objectDump = ::getenv("TESSERA_JIT_OBJECT_DUMP");
+  if (objectDump && *objectDump)
+    opts.enableObjectDump = true;
+  auto expectedEngine =
+      ExecutionEngine::create(*jm->module, opts, std::move(codegenTM));
   if (!expectedEngine) {
-    setError("tessera_jit: ExecutionEngine::create failed");
+    setError("tessera_jit: ExecutionEngine::create failed: " +
+             llvm::toString(expectedEngine.takeError()));
     return nullptr;
   }
   jm->engine = std::move(*expectedEngine);
@@ -1230,6 +1363,19 @@ void *tessera_jit_compile(const char *mlir_text) {
             llvm::JITSymbolFlags::Exported};
         return map;
       });
+  if (objectDump && *objectDump) {
+    // Diagnostic: write the generated object so a test can inspect the
+    // instructions (e.g. no AVX-512 in an x86-64-v3 build on a Zen 5 host).
+    // ORC compiles on first lookup, so materialize the module first.
+    for (const auto &entry : jm->signatures) {
+      auto fn = jm->engine->lookup("_mlir_ciface_" + entry.getKey().str());
+      if (!fn)
+        llvm::consumeError(fn.takeError());
+      else
+        break;
+    }
+    jm->engine->dumpToObjectFile(objectDump);
+  }
   g_compiles.fetch_add(1, std::memory_order_relaxed);
   return jm.release();
 }

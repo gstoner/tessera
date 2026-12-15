@@ -85,6 +85,8 @@
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/TargetSelect.h"
+#include "llvm/TargetParser/Host.h"
+#include "llvm/TargetParser/Triple.h"
 
 // libffi: dynamic-arity call of the c-iface wrapper. Header path differs by
 // platform (macOS SDK ships <ffi/ffi.h>; Linux ships <ffi.h>).
@@ -96,6 +98,7 @@
 #error "libffi header (ffi.h) not found"
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -474,7 +477,104 @@ static CacheTileSizes cacheTileSizes() {
   return t;
 }
 
-static std::string tileVectorizeTransform(bool withCacheLevel) {
+// Register tile for the matmul (X86-ISA-TIER-1 S3, 2026-12-14). The tile was
+// a fixed [8, 16, 16] (M, N, K): an 8 x 16 accumulator block. Its register
+// cost depends on the host's vector width: 8 accumulators of 16 f32 lanes on
+// AVX-512 (of 32 zmm), but 16 of 8 lanes on AVX2 -- all 16 ymm, before the B
+// loads and the A broadcast -- and 32 of 4 lanes on NEON (all 32 v-registers).
+// So the M extent is derived from the host: keep the default when its
+// accumulators plus N/lanes B vectors plus one broadcast fit the register
+// file, else shrink M to the largest power of two that fits. M stays a power
+// of two because a non-dividing tile makes dynamic slices the vectorizer
+// rejects, and the lane then falls back to scalar loops. N and K are kept.
+// TESSERA_JIT_REG_TILES="M,N,K" overrides (used for paired A/B timing).
+struct RegisterTile {
+  int64_t m = 8, n = 16, k = 16;
+};
+
+struct HostVectorModel {
+  unsigned vectorBits = 0; // 0: unknown host, keep the default tile
+  unsigned registers = 0;
+};
+
+static HostVectorModel hostVectorModel() {
+  HostVectorModel h;
+  llvm::Triple triple(llvm::sys::getProcessTriple());
+  llvm::StringMap<bool> features = llvm::sys::getHostCPUFeatures();
+  auto has = [&](llvm::StringRef f) {
+    auto it = features.find(f);
+    return it != features.end() && it->second;
+  };
+  if (triple.getArch() == llvm::Triple::x86_64) {
+    if (has("avx512f")) {
+      h.vectorBits = 512;
+      h.registers = 32;
+    } else if (has("avx")) {
+      h.vectorBits = 256;
+      h.registers = 16;
+    } else {
+      h.vectorBits = 128;
+      h.registers = 16;
+    }
+  } else if (triple.isAArch64()) {
+    h.vectorBits = 128; // NEON; SVE width is not modelled
+    h.registers = 32;
+  }
+  return h;
+}
+
+static RegisterTile registerTileFor(const HostVectorModel &h,
+                                    unsigned elemBits) {
+  RegisterTile t;
+  if (h.vectorBits == 0 || elemBits == 0 || elemBits > h.vectorBits)
+    return t;
+  int64_t lanes = h.vectorBits / elemBits;
+  int64_t bVectors = (t.n + lanes - 1) / lanes;
+  int64_t budget = static_cast<int64_t>(h.registers) - bVectors - 1;
+  if (budget < bVectors)
+    return t; // nothing fits; leave it to LLVM's register allocator
+  int64_t maxM = budget / bVectors;
+  int64_t m = 1;
+  while (m * 2 <= maxM && m * 2 <= t.m)
+    m *= 2;
+  t.m = m;
+  return t;
+}
+
+static RegisterTile registerTile(unsigned elemBits) {
+  if (const char *e = ::getenv("TESSERA_JIT_REG_TILES")) {
+    long long m = 0, n = 0, k = 0;
+    if (std::sscanf(e, "%lld,%lld,%lld", &m, &n, &k) == 3 && m > 0 && n > 0 &&
+        k > 0) {
+      RegisterTile t;
+      t.m = m;
+      t.n = n;
+      t.k = k;
+      return t;
+    }
+  }
+  return registerTileFor(hostVectorModel(), elemBits);
+}
+
+// Element width of the module's matmul results (the accumulator the register
+// tile holds); 32 when there is none or it is not an int/float.
+static unsigned matmulElementBits(ModuleOp module) {
+  unsigned bits = 0;
+  module.walk([&](linalg::MatmulOp op) {
+    if (op->getNumResults() == 0)
+      return;
+    auto shaped = dyn_cast<ShapedType>(op->getResult(0).getType());
+    if (!shaped)
+      return;
+    Type elem = shaped.getElementType();
+    if (elem.isIntOrFloat())
+      bits = std::max(bits, elem.getIntOrFloatBitWidth());
+  });
+  return bits ? bits : 32;
+}
+
+static std::string tileVectorizeTransform(bool withCacheLevel,
+                                          const RegisterTile &rt) {
   CacheTileSizes ct = cacheTileSizes();
   std::string cacheStage;
   std::string regSource = "%mm";
@@ -500,7 +600,9 @@ static std::string tileVectorizeTransform(bool withCacheLevel) {
 module attributes {transform.with_named_sequence} {
   transform.named_sequence @__transform_main(%arg0: !transform.any_op {transform.readonly}) {
     %mm = transform.structured.match ops{["linalg.matmul"]} in %arg0 : (!transform.any_op) -> !transform.any_op
-)MLIR") + cacheStage + std::string("    %tiled, %l0, %l1, %l2 = transform.structured.tile_using_for ") + regSource + std::string(R"MLIR( tile_sizes [8, 16, 16]
+)MLIR") + cacheStage + std::string("    %tiled, %l0, %l1, %l2 = transform.structured.tile_using_for ") + regSource +
+         " tile_sizes [" + std::to_string(rt.m) + ", " + std::to_string(rt.n) +
+         ", " + std::to_string(rt.k) + "]" + std::string(R"MLIR(
         : (!transform.any_op) -> (!transform.any_op, !transform.any_op, !transform.any_op, !transform.any_op)
     // ALSO tile the 2-D elementwise/fill ops (the matmul-output `add` + the C
     // init) — otherwise vectorize_children materializes a giant vector<MxN> for
@@ -640,7 +742,9 @@ static LogicalResult tileAndVectorizeLinalg(ModuleOp module,
   // Parse the transform sequence in the payload's context (so the transform
   // dialect + extensions resolve against the same registry).
   OwningOpRef<ModuleOp> transformModule = parseSourceString<ModuleOp>(
-      tileVectorizeTransform(withCacheLevel), ctx);
+      tileVectorizeTransform(withCacheLevel,
+                             registerTile(matmulElementBits(module))),
+      ctx);
   if (!transformModule)
     return failure();
   Operation *transformRoot =
@@ -953,6 +1057,19 @@ int tessera_jit_has_ebm(void) {
 #else
   return 0;
 #endif
+}
+
+// The register tile the vectorize lane would use on this host for a matmul
+// whose accumulator is `elem_bits` wide, honoring TESSERA_JIT_REG_TILES.
+// Writes {M, N, K} to out[0..2]; returns 0, or -1 on a null out.
+int tessera_jit_register_tile(int elem_bits, int64_t *out) {
+  if (!out)
+    return -1;
+  RegisterTile t = registerTile(elem_bits > 0 ? unsigned(elem_bits) : 32u);
+  out[0] = t.m;
+  out[1] = t.n;
+  out[2] = t.k;
+  return 0;
 }
 
 int tessera_jit_has_clifford(void) {

@@ -45,12 +45,13 @@ Measured on origin/main (2026-12-14) unless stated:
 * **The only fleet host without AVX-512 is The-Super-Bear** (Zen 2; avx2, fma,
   f16c), the NVIDIA box. x86 proof stays on the Zen 5 hosts (Princess-Luna,
   Tajasarus).
-* **Super-Bear's `build/` has `TESSERA_BUILD_X86_BACKEND=OFF`,** so ~670 x86
-  unit tests fail there with `tessera_x86 Target IR is unavailable; rebuild
-  with ...` (`TileToX86Pass.cpp`), recorded in the 2026-12-13 E2E-REAL-6F
-  sweep. The tests gate on `find_tessera_opt()` only, and
-  `tests/_support/backend_absence.py` has no x86 pattern, so the host-aware
-  skip (`HOST-AWARE-SKIPS-2026-10-11`) cannot convert them.
+* **Super-Bear's `build/` has had `TESSERA_BUILD_X86_BACKEND=ON` since
+  2026-12-10** and registers `tessera_x86` (corrected 2026-12-14; the
+  original draft said OFF). Its ~670 x86 failures came from the environment,
+  not the build: the sm_120 lane's `TESSERA_OPT` names the NVIDIA-only
+  `build-nvidia-cuda` driver, which lacks the dialect, and the compile tests
+  then fail with `tessera_x86 Target IR is unavailable` (`TileToX86Pass.cpp`).
+  With the box's own `build/` they pass or skip.
 * **Three `tessera_x86` directives have no producer:**
   `avx512_gemm_microkernel`, `pack_b_panel`, `elementwise`. Each carries a
   Decision #29 waiver in `tests/unit/test_ods_op_has_consumer.py`
@@ -77,7 +78,7 @@ Measured on origin/main (2026-12-14) unless stated:
 
 | Slice | Content | Gate | Host |
 |---|---|---|---|
-| S1 | Super-Bear `build/` configures `TESSERA_BUILD_X86_BACKEND=ON`; add an x86 pattern to `backend_absence.py` (the `tessera_x86 Target IR is unavailable` message, confirmed by probing that the host's `tessera-opt` lacks the dialect) so a build without the backend skips instead of failing | Super-Bear x86 unit sweep: every remaining failure named and explained (AVX-512-image lanes must skip there, not fail); a host that has the backend still fails on that message | Super-Bear, plus one Zen 5 control |
+| S1 — **landed 2026-12-14** | `backend_absence.py` converts `tessera_x86 Target IR is unavailable` to a skip only when the selected driver lacks the dialect (naming the driver); `x86_native.unavailable_reason_for_architecture()` and `runtime._x86_elementwise_unavailable_reason()` name the real cause, and every misleading x86 skip quotes them (on Super-Bear 1,017 skips said "not built/loadable", "compiler/shared library unavailable" or "needs a C compiler" on a host whose library is built and loads but whose CPU lacks AVX-512) | **Super-Bear:** 1332 passed / 0 failed with `build/`; 644 passed / 0 failed with the NVIDIA-only `TESSERA_OPT` (669 former failures now skips naming that driver). **Princess-Luna (Zen 5 control):** 3059 passed / 0 failed. Mac: 0 failed | Super-Bear, Princess-Luna, Mac |
 | S2 | Delete the three producer-less directives (`avx512_gemm_microkernel`, `pack_b_panel`, `elementwise`) from `TesseraX86Ops.td`, their fixture lines and their waivers; lower `_WAIVER_CEILING` by 3 | `test_ods_op_has_consumer.py`, `test_target_ir_contract.py`, phase2 x86 lit fixtures pass; fleet lit union holds | Mac (the non-AVX-512 lit host) + a Zen 5 box |
 | S3 | `tessera-jit` picks the GEMM register tile from the host target's vector width and register count instead of the fixed `[8, 16, 16]` (e.g. 6×16 f32 on AVX2: 12 accumulators + 2 B + 1 broadcast) | paired, interleaved GEMM timing old vs new on Super-Bear; no regression on a Zen 5 host or the Mac (each its own lane); results tolerance-equal to numpy | Super-Bear, Tajasarus, Mac |
 

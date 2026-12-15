@@ -26,6 +26,16 @@ source of truth:
   the Xcode version, plus the Apple runtime source fingerprint (the
   hand-written MSL that is what actually gets timed on Apple) and the device
   family tag. The first ``clang`` on ``PATH`` is deliberately *not* an input.
+* CPU — the host CPU, read from the machine the same shell-independent way
+  (``/proc/cpuinfo``, or the absolute ``/usr/sbin/sysctl`` on macOS): its
+  architecture, model name, x86-64 psABI level, and which of a fixed list of
+  codegen-relevant ISA features it has (:data:`CPU_ISA_FEATURES`). The CPU JIT
+  compiles for the host (``tessera-jit`` derives its register tile from these
+  features), and the x86 kernels' speed is a property of the core, so a CPU
+  measurement only describes the CPU that made it (X86_ISA_TIER_PLAN §4). The
+  feature list is fixed rather than every reported flag so that a kernel or
+  OS update that merely reports a new, irrelevant flag does not discard every
+  CPU measurement.
 * A per-candidate artifact — :func:`delegate_library_identity`: the content
   digest of a delegate's loaded shared library (its ABI hash) plus, when it sits
   in a configured build tree, its ``runtime_library_build`` optimization record;
@@ -158,7 +168,174 @@ def _family_components_cached(family: str) -> tuple[tuple[str, str], ...]:
         components.update({"rocm": r.TESSERA_TARGET_ROCM, "hip": r.TESSERA_TARGET_HIP})
     elif family == "apple":
         components.update(_apple_components())
+    elif family == "cpu":
+        components.update(_cpu_components())
     return tuple(sorted(components.items()))
+
+
+#: ISA features that change what the CPU lanes generate or how fast it runs,
+#: keyed by canonical name; each maps to the spellings the OS reports it under
+#: (Linux ``/proc/cpuinfo`` flags or ``Features``, macOS
+#: ``hw.optional.arm.FEAT_*``). Anything not listed is ignored on purpose.
+CPU_ISA_FEATURES: Mapping[str, tuple[str, ...]] = {
+    # x86
+    "sse4_2": ("sse4_2",),
+    "popcnt": ("popcnt",),
+    "avx": ("avx",),
+    "avx2": ("avx2",),
+    "bmi1": ("bmi1",),
+    "bmi2": ("bmi2",),
+    "f16c": ("f16c",),
+    "fma": ("fma",),
+    "movbe": ("movbe",),
+    "avx512f": ("avx512f",),
+    "avx512bw": ("avx512bw",),
+    "avx512cd": ("avx512cd",),
+    "avx512dq": ("avx512dq",),
+    "avx512vl": ("avx512vl",),
+    "avx512ifma": ("avx512ifma",),
+    "avx512vbmi": ("avx512vbmi",),
+    "avx512vbmi2": ("avx512_vbmi2",),
+    "avx512vnni": ("avx512_vnni",),
+    "avx512bf16": ("avx512_bf16",),
+    "avx512fp16": ("avx512_fp16",),
+    "avx512bitalg": ("avx512_bitalg",),
+    "avx512vpopcntdq": ("avx512_vpopcntdq",),
+    "avxvnni": ("avx_vnni",),
+    "amx_tile": ("amx_tile",),
+    "amx_bf16": ("amx_bf16",),
+    "amx_int8": ("amx_int8",),
+    # AArch64 (Linux Features / macOS FEAT_*)
+    "neon": ("asimd", "AdvSIMD", "neon"),
+    "fp16": ("fphp", "FEAT_FP16"),
+    "dotprod": ("asimddp", "FEAT_DotProd"),
+    "bf16": ("bf16", "FEAT_BF16"),
+    "i8mm": ("i8mm", "FEAT_I8MM"),
+    "sve": ("sve",),
+    "sve2": ("sve2",),
+    "sme": ("sme", "FEAT_SME"),
+    "sme2": ("sme2", "FEAT_SME2"),
+}
+
+#: x86-64 psABI levels, each adding to the one before (v1 is the base ISA).
+_X86_64_LEVELS: tuple[tuple[str, frozenset[str]], ...] = (
+    ("x86-64-v2", frozenset({"cx16", "lahf_lm", "popcnt", "sse4_1", "sse4_2", "ssse3"})),
+    ("x86-64-v3", frozenset({"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "abm", "movbe", "xsave"})),
+    ("x86-64-v4", frozenset({"avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"})),
+)
+
+_SYSCTL = "/usr/sbin/sysctl"
+
+
+def _normalized_machine(machine: str) -> str:
+    m = machine.lower()
+    return {"amd64": "x86_64", "arm64": "aarch64"}.get(m, m) or UNAVAILABLE
+
+
+def _x86_64_level(flags: frozenset[str]) -> str:
+    level = "x86-64"
+    required: frozenset[str] = frozenset()
+    for name, adds in _X86_64_LEVELS:
+        required |= adds
+        if not required <= flags:
+            break
+        level = name
+    return level
+
+
+def parse_sysctl_cpu_features(listing: str) -> frozenset[str]:
+    """Feature names macOS reports as present in ``sysctl hw.optional``."""
+    reported: set[str] = set()
+    for line in listing.splitlines():
+        name, sep, value = line.partition(":")
+        if sep and value.strip() == "1":
+            leaf = name.strip().rsplit(".", 1)[-1]
+            reported.add(leaf)
+            # x86 Macs report e.g. hw.optional.avx2_0; normalize to "avx2".
+            reported.add(leaf.lower().removesuffix("_0"))
+    return frozenset(reported)
+
+
+def parse_proc_cpuinfo(text: str) -> tuple[str, frozenset[str]]:
+    """``(model name, feature flags)`` from Linux ``/proc/cpuinfo`` text.
+
+    Reads the first processor's entries; WSL and bare metal report one
+    identical set per logical CPU."""
+    model = UNAVAILABLE
+    flags: frozenset[str] = frozenset()
+    for line in text.splitlines():
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        key = key.strip()
+        if key in {"model name", "Model"} and model == UNAVAILABLE:
+            model = " ".join(value.split()) or UNAVAILABLE
+        elif key in {"flags", "Features"} and not flags:
+            flags = frozenset(value.split())
+    return model, flags
+
+
+def _host_cpu_facts() -> tuple[str, frozenset[str]] | None:
+    """``(model name, reported feature flags)`` for this host, or None when
+    neither ``/proc/cpuinfo`` nor ``sysctl`` can be read."""
+    import platform
+    import subprocess
+
+    if platform.system() == "Darwin":
+        try:
+            model = subprocess.run(
+                [_SYSCTL, "-n", "machdep.cpu.brand_string"],
+                capture_output=True, text=True, timeout=5, check=True,
+            ).stdout.strip()
+            listing = subprocess.run(
+                [_SYSCTL, "hw.optional"],
+                capture_output=True, text=True, timeout=5, check=True,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return model or UNAVAILABLE, parse_sysctl_cpu_features(listing)
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as cpuinfo:
+            return parse_proc_cpuinfo(cpuinfo.read())
+    except OSError:
+        return None
+
+
+def cpu_identity_components(
+    machine: str, facts: tuple[str, frozenset[str]] | None
+) -> dict[str, str]:
+    """The ``cpu`` family components for a host with *machine* and *facts*
+    (``(model, reported flags)``, or None when unreadable).
+
+    A fact that cannot be read is recorded as :data:`UNAVAILABLE`, never
+    guessed."""
+    machine = _normalized_machine(machine)
+    if facts is None:
+        return {
+            "cpu_machine": machine,
+            "cpu_model": UNAVAILABLE,
+            "cpu_level": UNAVAILABLE,
+            "cpu_isa_features": UNAVAILABLE,
+        }
+    model, flags = facts
+    present = sorted(
+        canonical
+        for canonical, spellings in CPU_ISA_FEATURES.items()
+        if any(spelling in flags for spelling in spellings)
+    )
+    return {
+        "cpu_machine": machine,
+        "cpu_model": model,
+        "cpu_level": _x86_64_level(flags) if machine == "x86_64" else machine,
+        "cpu_isa_features": ",".join(present) or "none",
+    }
+
+
+def _cpu_components() -> dict[str, str]:
+    """This host's ``cpu`` family components (module docstring)."""
+    import platform
+
+    return cpu_identity_components(platform.machine(), _host_cpu_facts())
 
 
 def _apple_components() -> dict[str, str]:
@@ -414,7 +591,11 @@ def tessera_opt_identity() -> dict[str, str] | None:
 
 
 __all__ = [
+    "CPU_ISA_FEATURES",
     "FAMILIES",
+    "cpu_identity_components",
+    "parse_proc_cpuinfo",
+    "parse_sysctl_cpu_features",
     "SCHEMA",
     "UNDECLARED",
     "ToolchainIdentity",

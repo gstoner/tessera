@@ -19,16 +19,21 @@ AVX-512-only because its only non-AVX-512 fleet host is the NVIDIA box.
 **S1 landed 2026-12-14:** x86 skips name their real cause (CPU lacks AVX-512,
 library not built, or the selected `tessera-opt` lacks `tessera_x86` — the
 last via `tests/_support/backend_absence.py`); Super-Bear and Princess-Luna
-x86 unit sweeps both 0 failed. Open
-now: S2 — delete the producer-less
-`avx512_gemm_microkernel`, `pack_b_panel` and `elementwise` directives and
-their #29 waivers; S3 — derive `tessera-jit`'s GEMM register tile from the host
-instead of the fixed `[8, 16, 16]`, which needs all 16 ymm on AVX2. Deferred
-work and the trigger for each are in the plan's §4.
+x86 unit sweeps both 0 failed. **S2 landed 2026-12-14:** the
+producer-less `avx512_gemm_microkernel`, `pack_b_panel` and `elementwise`
+directives and their #29 waivers are deleted (Mac + Tajasarus phase2 lit 0
+failed). **S3 landed 2026-12-14, Super-Bear timing owed:** the opt-in
+vectorize lane (`TESSERA_JIT_VECTORIZE`) derives its matmul register tile's M
+from the host — AVX-512 keeps `[8, 16, 16]` (Tajasarus: unchanged,
+0.998–1.002×), AVX2 and NEON get `[4, 16, 16]` (Mac: 0.66–0.77× the old time).
+The AVX2 result is unmeasured: Super-Bear was unreachable. Deferred work and
+the trigger for each are in the plan's §4.
 
-Sibling outcomes: ROCm, NVIDIA, Apple — **not applicable**; S1–S2 are x86
-build/Target IR changes. S3 touches the shared CPU JIT lane, so the arm64 Mac
-is measured as its own lane in S3, not assumed.
+Sibling outcomes: ROCm, NVIDIA — **not applicable**; S1–S2 are x86
+build/Target IR changes and S3 changes only the host CPU JIT lane. Apple CPU —
+**measured on its own lane (Mac M1 Max)**: S3 touches the shared CPU JIT, and
+the NEON tile `[4, 16, 16]` runs the opt-in vectorize lane at 0.66–0.77× the
+old time; no Apple GPU path changed.
 
 ## E2E-REAL-6F-rank-dtype-less-2026-12-13 — a tensor annotation without a rank or dtype declares nothing
 

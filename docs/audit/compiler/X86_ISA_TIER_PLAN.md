@@ -33,10 +33,13 @@ Measured on origin/main (2026-12-14) unless stated:
   its target from `JITTargetMachineBuilder::detectHost()`
   (`tessera_jit.cpp`). It builds AVX2 code on Zen 2, AVX-512 code on Zen 5 and
   arm64 code on the Mac.
-* **Its register tile is fixed at `[8, 16, 16]`** (`tessera_jit.cpp`, GEMM
-  `tile_using_for`). With 8-lane ymm that needs all 16 registers as
-  accumulators on an AVX2 host, before the B loads and the broadcast, so it
-  should spill there. Not measured yet.
+* **Its opt-in vectorize lane (`TESSERA_JIT_VECTORIZE`) tiled every matmul
+  `[8, 16, 16]`** (`tessera_jit.cpp`, GEMM `tile_using_for`; corrected
+  2026-12-14: the lane is opt-in, so a default `@jit` matmul takes the scalar
+  loop lowering and LLVM's loop vectorizer, not this tile). With 8-lane ymm
+  that tile needs all 16 registers as accumulators on an AVX2 host, and on
+  NEON 32 of 4 lanes, before the B loads and the broadcast. S3 derives it
+  from the host.
 * **The `x86` target lane is AVX-512 only.** All 87 `x86` rows of
   `generated/runtime_execution_matrix.md` are `native_cpu` / `cpu_avx512`:
   hand-written AVX-512 C kernels reached through `tessera-x86-executable` →
@@ -52,10 +55,10 @@ Measured on origin/main (2026-12-14) unless stated:
   `build-nvidia-cuda` driver, which lacks the dialect, and the compile tests
   then fail with `tessera_x86 Target IR is unavailable` (`TileToX86Pass.cpp`).
   With the box's own `build/` they pass or skip.
-* **Three `tessera_x86` directives have no producer:**
-  `avx512_gemm_microkernel`, `pack_b_panel`, `elementwise`. Each carries a
-  Decision #29 waiver in `tests/unit/test_ods_op_has_consumer.py`
-  (`_R_X86_DIRECTIVE`) and is named only by `x86_target_ir.mlir`.
+* **Three `tessera_x86` directives had no producer:**
+  `avx512_gemm_microkernel`, `pack_b_panel`, `elementwise`, each with a
+  Decision #29 waiver and named only by `x86_target_ir.mlir`. Deleted by S2
+  (2026-12-14).
 * **CPU features are not in the toolchain identity** (`toolchain_identity.py`
   collapses every `x86*` arch to family `cpu`, keyed on the LLVM pin only).
   But `benchmarks/baselines/autotune_corpus.json` holds no x86 or cpu rows, so
@@ -79,12 +82,15 @@ Measured on origin/main (2026-12-14) unless stated:
 | Slice | Content | Gate | Host |
 |---|---|---|---|
 | S1 — **landed 2026-12-14** | `backend_absence.py` converts `tessera_x86 Target IR is unavailable` to a skip only when the selected driver lacks the dialect (naming the driver); `x86_native.unavailable_reason_for_architecture()` and `runtime._x86_elementwise_unavailable_reason()` name the real cause, and every misleading x86 skip quotes them (on Super-Bear 1,017 skips said "not built/loadable", "compiler/shared library unavailable" or "needs a C compiler" on a host whose library is built and loads but whose CPU lacks AVX-512) | **Super-Bear:** 1332 passed / 0 failed with `build/`; 644 passed / 0 failed with the NVIDIA-only `TESSERA_OPT` (669 former failures now skips naming that driver). **Princess-Luna (Zen 5 control):** 3059 passed / 0 failed. Mac: 0 failed | Super-Bear, Princess-Luna, Mac |
-| S2 | Delete the three producer-less directives (`avx512_gemm_microkernel`, `pack_b_panel`, `elementwise`) from `TesseraX86Ops.td`, their fixture lines and their waivers; lower `_WAIVER_CEILING` by 3 | `test_ods_op_has_consumer.py`, `test_target_ir_contract.py`, phase2 x86 lit fixtures pass; fleet lit union holds | Mac (the non-AVX-512 lit host) + a Zen 5 box |
-| S3 | `tessera-jit` picks the GEMM register tile from the host target's vector width and register count instead of the fixed `[8, 16, 16]` (e.g. 6×16 f32 on AVX2: 12 accumulators + 2 B + 1 broadcast) | paired, interleaved GEMM timing old vs new on Super-Bear; no regression on a Zen 5 host or the Mac (each its own lane); results tolerance-equal to numpy | Super-Bear, Tajasarus, Mac |
+| S2 — **landed 2026-12-14** | Deleted the three producer-less directives (`avx512_gemm_microkernel`, `pack_b_panel`, `elementwise`) from `TesseraX86Ops.td`, their fixture lines and their waivers; `_WAIVER_CEILING` 73 → 70, `_DECLARED_OP_RECORDS` 709 → 706; `target_ir_membership` and `alpha_scoreboard` regenerated | **Mac:** phase2 lit 181 passed / 32 unsupported / 0 failed; `test_ods_op_has_consumer.py` + `test_target_ir_contract.py` + `test_native_cpu_jit.py` 0 failed. **Tajasarus (Zen 5, LLVM 23.1.1, assertions OFF):** phase2 lit 210 passed / 3 unsupported / 0 failed incl. both x86 fixtures; the same three unit files 836 passed / 0 failed | Mac, Tajasarus |
+| S3 — **landed 2026-12-14; Super-Bear timing owed** | `tessera-jit` derives the matmul register tile's M from the host (`llvm::sys` triple + CPU features): the largest power of two whose accumulators plus N/lanes B vectors plus one broadcast fit the register file. AVX-512 keeps `[8, 16, 16]`; AVX2 and NEON get `[4, 16, 16]`. M stays a power of two because a non-dividing tile makes dynamic slices and drops the lane to scalar loops (so not the BLIS 6×16). `TESSERA_JIT_REG_TILES="M,N,K"` pins a tile; `tessera_jit_register_tile` / `_jit_boundary.register_tile()` report it | Paired, interleaved f32 GEMM, 15 rounds × best-of-5, results checked against numpy. **Mac (M1 Max, NEON):** host `[4,16,16]` takes 0.770 / 0.759 / 0.663 × the old tile's time at n = 256 / 512 / 1024 (66→87, 68→90, 58→87 GFLOP/s); `[8,8,16]` measured the same within 2%. **Tajasarus (Zen 5):** host tile unchanged, 0.998–1.002×; a forced `[4,16,16]` would cost 1.07–1.25×. **Super-Bear (Zen 2, AVX2): not measured** — unreachable over ssh on 2026-12-14 (answers ping, port 5023 times out: the WSL-not-started signature). The AVX2 claim is open until it runs | Mac, Tajasarus; Super-Bear owed |
 
 S3 is a performance change, so each host's result is its own claim and none
-transfers. The arm64 Mac runs the same fixed tile; whether it spills there is
-measured in S3, not assumed.
+transfers: the Mac's gain says nothing about AVX2, which is what S3 was for.
+Owed: the same harness on Super-Bear (`TESSERA_JIT_VECTORIZE=1`, arms
+`8,16,16` vs the host tile, interleaved). The compile cache keys on MLIR text
+only, so a tile change inside one process needs `_CACHE_ENABLED = False` or a
+fresh compile handle.
 
 ## 4. Deferred, with the trigger that reopens each
 

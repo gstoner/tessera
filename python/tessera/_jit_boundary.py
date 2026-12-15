@@ -27,7 +27,7 @@ import glob
 import os
 import re
 import sys
-from typing import Any, Sequence
+from typing import Any, Optional, Sequence, TypeAlias
 
 import numpy as np
 
@@ -348,8 +348,9 @@ def _build_packed_args(descriptors):
 
 # ── Compile + invoke (with transparent compilation cache) ───────────────────
 #
-# Parse→lower→JIT is expensive and deterministic in the MLIR text, so we cache
-# the compiled handle keyed on that text. Repeated same-shape calls reuse the
+# Parse→lower→JIT is expensive and deterministic in the MLIR text plus the
+# environment settings `tessera_jit.cpp` reads while compiling, so we cache the
+# compiled handle keyed on both (`_cache_key`). Repeated same-shape calls reuse the
 # cached ExecutionEngine — no recompile (proven by `compile_count()` not
 # advancing). Caching is transparent: `compile_module` returns a cached handle
 # and `destroy` is a no-op for cache-owned handles; the cache is freed at exit
@@ -364,7 +365,32 @@ import threading  # noqa: E402
 # process eventually exhausts MLIR/ORC state on Apple. Bound the resident set,
 # while keeping a handle alive until the caller's matching ``destroy`` returns
 # its lease. ``TESSERA_JIT_CACHE_CAPACITY`` is an escape hatch for profiling.
-_COMPILE_CACHE: OrderedDict[str, int] = OrderedDict()
+# Environment variables `tools/tessera-jit/tessera_jit.cpp` reads during a
+# compile that change the generated code. They are part of the cache key: with
+# the MLIR text alone, changing one inside a process silently reused code built
+# under the old value (X86-ISA-TIER-1, found while timing S3). The C++ side
+# tests presence for ``TESSERA_JIT_VECTORIZE``, so the key records "unset" as
+# ``None``, distinct from any value, including "" and "0".
+# ``TESSERA_JIT_TRACE`` and ``TESSERA_JIT_DUMP`` only print IR and stay out.
+# `test_native_cpu_jit.py` fails if the C++ source reads a ``TESSERA_JIT_*``
+# variable that is in neither list.
+_CODEGEN_ENV_VARS: tuple[str, ...] = (
+    "TESSERA_JIT_VECTORIZE",
+    "TESSERA_JIT_VECTORIZE_MAXDIM",
+    "TESSERA_JIT_CACHE_TILES",
+    "TESSERA_JIT_REG_TILES",
+)
+_DIAGNOSTIC_ENV_VARS: tuple[str, ...] = ("TESSERA_JIT_TRACE", "TESSERA_JIT_DUMP")
+
+_CacheKey: TypeAlias = tuple[str, tuple[Optional[str], ...]]
+
+
+def _cache_key(mlir_text: str) -> _CacheKey:
+    """The compile-cache key: the MLIR text plus every codegen env setting."""
+    return (mlir_text, tuple(os.environ.get(name) for name in _CODEGEN_ENV_VARS))
+
+
+_COMPILE_CACHE: OrderedDict[_CacheKey, int] = OrderedDict()
 _HANDLE_LEASES: dict[int, int] = {}
 _EVICTED_HANDLES: set[int] = set()
 _CACHE_CAPACITY = max(1, int(os.environ.get("TESSERA_JIT_CACHE_CAPACITY", "64")))
@@ -411,23 +437,27 @@ def compile_module(mlir_text: str) -> int:
     """
     if not _CACHE_ENABLED:
         return _raw_compile(mlir_text)
+    # Snapshot the key before compiling: the C++ side reads the same variables
+    # during `_raw_compile`, so the handle is filed under the settings it was
+    # built with (barring a concurrent os.environ write mid-compile).
+    key = _cache_key(mlir_text)
     with _CACHE_LOCK:
-        hit = _COMPILE_CACHE.get(mlir_text)
+        hit = _COMPILE_CACHE.get(key)
         if hit is not None:
-            _COMPILE_CACHE.move_to_end(mlir_text)
+            _COMPILE_CACHE.move_to_end(key)
             _HANDLE_LEASES[hit] += 1
             return hit
     # Compile outside the lock (slow); double-check on insert.
     handle = _raw_compile(mlir_text)
     retired: list[int] = []
     with _CACHE_LOCK:
-        existing = _COMPILE_CACHE.get(mlir_text)
+        existing = _COMPILE_CACHE.get(key)
         if existing is not None:
             # Lost a race; keep the first, drop ours.
-            _COMPILE_CACHE.move_to_end(mlir_text)
+            _COMPILE_CACHE.move_to_end(key)
             _HANDLE_LEASES[existing] += 1
         else:
-            _COMPILE_CACHE[mlir_text] = handle
+            _COMPILE_CACHE[key] = handle
             _HANDLE_LEASES[handle] = 1
             retired = _evict_lru_locked()
             existing = handle

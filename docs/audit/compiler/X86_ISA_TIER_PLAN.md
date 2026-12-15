@@ -100,12 +100,27 @@ tests `TESSERA_JIT_VECTORIZE` for presence). `test_jit_cache_env_key.py`
 (no built library needed) fails if `tessera_jit.cpp` reads a `TESSERA_JIT_*`
 variable classified neither as codegen nor as print-only (`TRACE`, `DUMP`).
 
+**Landed ahead of its trigger 2026-12-15: the `cpu` toolchain identity carries
+the host CPU.** §4's trigger (x86 or CPU-JIT rows in the autotune corpus) had
+not fired — the committed corpus holds only NVIDIA and ROCm rows — but S3 made
+the JIT's code depend on the host, so it was done first rather than after the
+first wrong reuse. `toolchain_identity("cpu" | "x86" | …)` now adds
+`cpu_machine`, `cpu_model`, `cpu_level` (the x86-64 psABI level, `x86-64` to
+`x86-64-v4`; the architecture name elsewhere) and `cpu_isa_features` (the
+present members of a fixed codegen-relevant list, `CPU_ISA_FEATURES`), read
+from `/proc/cpuinfo` or the absolute `/usr/sbin/sysctl`, so every cache keyed
+on that identity (`autotune_v2`, the arbiter corpus, `flywheel`,
+`tuned_dispatch`) misses on a different CPU. The model name is required, not
+decoration: Princess-Luna and Tajasarus report identical `/proc/cpuinfo` flags,
+so the feature set alone would merge them. The list is fixed so a kernel update
+that reports a new, unrelated flag does not discard CPU measurements; a host
+that cannot be read records `unavailable`, never a guess.
+
 ## 4. Deferred, with the trigger that reopens each
 
 | Deferred work | Reopen when |
 |---|---|
 | Explicit tier attribute (`x86-64-v2/v3/v4` + features) on generated functions, replacing `detectHost()` | x86 code is compiled on one host and run on another (AOT export, a shared compile cache), or a non-AVX-512 x86 target becomes a goal |
-| Host CPU level/features in the `cpu` toolchain identity (Decision #11) | x86 or CPU-JIT rows enter the autotune corpus |
 | Multi-tier AOT image with a load-time resolver | an AOT x86 artifact must run on more than one CPU generation; keep C kernels (whole-target `-mavx512*`) out of any shared image (the SIGILL class in Decision #19) |
 | `x86_64_v3` in the `x86` target lane | a v3-only x86 host becomes a proof host |
 | Retiring `tessera-x86-executable` as a lowering authority | E2E-REAL-6 reaches the x86 families, family by family with a differential (Decision #31); C kernels stay as arbiter candidates (Decision #28) |

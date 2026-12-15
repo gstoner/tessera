@@ -29,8 +29,11 @@ from the host — AVX-512 keeps `[8, 16, 16]` (Tajasarus: unchanged,
 Mac NEON: 0.66–0.77×). **Follow-up 2026-12-15:** the CPU JIT compile
 cache keys on the four codegen env settings as well as the MLIR text, so a
 changed setting recompiles instead of silently reusing the old engine; a
-source scan keeps the list in step with `tessera_jit.cpp`. Deferred work and
-the trigger for each are in the plan's §4.
+source scan keeps the list in step with `tessera_jit.cpp`. **Also
+2026-12-15:** the `cpu` toolchain identity (Decision #11) now carries the host
+CPU's machine, model, x86-64 level and codegen-relevant ISA features, so a CPU
+measurement misses on any other CPU. Deferred work and the trigger for each
+are in the plan's §4.
 
 Sibling outcomes: ROCm, NVIDIA — **not applicable**; S1–S2 are x86
 build/Target IR changes and S3 changes only the host CPU JIT lane. Apple CPU —

@@ -5,6 +5,14 @@ owner: Apple backend
 target: apple_gpu
 last_updated: 2026-12-14
 ---
+## X86-ISA-TIER-2026-12-13 — the CPU JIT's matmul register tile follows the host (NEON gets `[4, 16, 16]`)
+
+Owner: **X86-ISA-TIER-1** ([x86 queue](../x86/todo.md), [plan](../../compiler/X86_ISA_TIER_PLAN.md) S3); sync `X86-ISA-TIER-2026-12-13`.
+
+Shared contract changed: `tools/tessera-jit`'s opt-in vectorize lane (`TESSERA_JIT_VECTORIZE`) no longer tiles every matmul `[8, 16, 16]`. M is the largest power of two whose accumulators plus N/lanes B vectors plus one broadcast fit the host register file, so arm64 (NEON, 32 x 128-bit) gets `[4, 16, 16]` instead of a tile whose 32 accumulators fill every v-register. New: `TESSERA_JIT_REG_TILES="M,N,K"` pins a tile, and the C ABI `tessera_jit_register_tile` (Python `_jit_boundary.register_tile()`) reports it. The default `@jit` CPU path (lane not opted in) is unchanged; no Apple GPU, Accelerate or Metal path changed.
+
+Outcome: **validated on the Mac (M1 Max, macOS 27.2, Homebrew LLVM 23.1.1)**. Paired, interleaved f32 GEMM, 15 rounds x best-of-5, results checked against numpy: the host tile takes 0.770 / 0.759 / 0.663x the old tile's time at n = 256 / 512 / 1024 (66->87, 68->90, 58->87 GFLOP/s). `test_native_cpu_jit.py` passes, including `test_register_tile_fits_the_host_register_file` and `test_register_tile_override_runs_correctly`. This is an Apple CPU (host JIT) result only.
+
 ## E2E-REAL-6F-rank-dtype-less-2026-12-13 — a tensor annotation without a rank or dtype declares nothing
 
 Owner: **E2E-REAL-6F**; sync `E2E-REAL-6F-rank-dtype-less-2026-12-13`; log: [2026-12-13 entry](../../compiler/INTEGRATED_COMPILER_LOG.md#2026-12-13--e2e-real-6f-a-tensor-annotation-without-a-rank-or-dtype-declares-nothing).

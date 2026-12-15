@@ -164,9 +164,15 @@ def test_linux_aarch64_features():
 
 def test_this_hosts_cpu_identity_is_read_from_the_machine():
     toolchain = TI.toolchain_identity("x86").toolchain
+    facts = TI._host_cpu_facts()
+    expected = TI.cpu_identity_components(platform.machine(), facts)
+    assert {k: v for k, v in toolchain.items() if k.startswith("cpu_")} == expected
     assert toolchain["cpu_machine"] == TI._normalized_machine(platform.machine())
-    assert toolchain["cpu_model"] != TI.UNAVAILABLE
-    assert toolchain["cpu_isa_features"] != TI.UNAVAILABLE
+    if facts is not None:
+        # A readable host always yields a feature verdict. The model may still
+        # be unavailable: Linux AArch64 reports `CPU implementer`/`CPU part`,
+        # not `model name` (see test_linux_aarch64_features).
+        assert toolchain["cpu_isa_features"] != TI.UNAVAILABLE
     # Every CPU spelling resolves to the same host identity.
     digests = {TI.toolchain_identity(a).digest for a in ("cpu", "x86", "x86_64", "reference_cpu")}
     assert len(digests) == 1

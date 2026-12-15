@@ -166,10 +166,23 @@ checked against numpy. Registers in the generated object, N = 256:
 | Mac (M1 Max) | refused: needs an x86_64 host | same | same | ran (NEON) |
 
 `test_native_cpu_jit.py` + `test_jit_cache_env_key.py` with a library built
-from this branch: Tajasarus 41 passed, Princess-Luna 41 passed (both include
-`test_v3_build_carries_no_avx512`, which also requires the v4 build to show
-zmm so the check is not blind), Super-Bear 40 passed / 1 failed — the bf16
-case, which fails identically on main there (Zen 2 has no AVX512-BF16), Mac
-40 passed / 1 skipped (the object check needs an x86 host). Timings from
-these runs are single-process best-of-7 and are not a performance claim; V3
-owns paired measurement.
+from the PR head (10ced7a4d): Tajasarus 49 passed, Princess-Luna 49 passed
+(both include `test_v3_build_carries_no_avx512`, which also requires the v4
+build to show zmm so the check is not blind), Super-Bear 47 passed / 2 skipped
+(v4), Mac 40 passed / 9 skipped (x86-only checks). Timings from these runs are
+single-process best-of-7 and are not a performance claim; V3 owns paired
+measurement.
+
+**Software float conversions (Codex review, PR #1110).** No named level
+includes AVX512-BF16, and `x86-64` / `x86-64-v2` lack F16C, so the JIT's code
+calls `__truncsfbf2`, `__extendhfsf2` and `__truncsfhf2`, which the process
+does not reliably export. `tessera-jit` now resolves all three in-process
+(bit manipulation only). This also fixed Super-Bear's long-standing host-mode
+bf16 failure, which had the same cause. Checked on Tajasarus against the
+hardware for all 65536 halves and all 2^32 floats: both f16 conversions are
+bit-exact (NaNs compared as NaN). `__truncsfbf2` is bit-exact against
+`vcvtneps2bf16` except on f32 denormal inputs, which the instruction flushes
+to signed zero and the helper rounds (compiler-rt semantics). **So bf16
+results on denormal inputs differ between `host` mode on an AVX512-BF16 part
+and an explicit level** — the denormal-mode numerics key in the design notes
+above, measured; levels are tolerance-equal, not bit-equal.

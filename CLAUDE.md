@@ -1095,9 +1095,10 @@ ninja -C build tessera-opt        # 32 threads; ~1-2 min cold
 # paired autodiff + tessera-ebm-lower-langevin). Every WSL box's `build/`
 # (Princess-Luna, Super-Bear, Tajasarus, plus Tajasarus's build-assertions)
 # and the Mac configure both ON, so domain fixtures and the GA/EBM lanes are
-# fleet-covered, not Mac-only. bf16 JIT tests fail on Super-Bear (Zen 2 has
-# no AVX512-BF16; unresolved `_mlir_ciface_*` symbols) independent of any
-# branch — bf16 JIT proof belongs on the Zen 5 hosts.
+# fleet-covered, not Mac-only. bf16 JIT tests used to fail on Super-Bear (Zen 2 has
+# no AVX512-BF16, so f32->bf16 lowered to an unresolved `__truncsfbf2`
+# libcall); fixed 2026-12-15 (X86-ISA-TIER-1 V1): tessera-jit resolves
+# __truncsfbf2 / __extendhfsf2 / __truncsfhf2 in-process.
 cmake -S . -B build -G Ninja -DTESSERA_BUILD_EBM_BACKEND=ON -DTESSERA_BUILD_CLIFFORD_BACKEND=ON
 
 # Re-verify a C++ pass change end-to-end: rebuild → lit fixture + FileCheck → drift test

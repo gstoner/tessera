@@ -253,6 +253,29 @@ void captureSignatures(ModuleOp module, llvm::StringMap<FuncSig> &sigs) {
 // so the engine never loads libmlir_c_runner_utils.so — see the
 // registerSymbols call in tessera_jit_compile for why that dlopen is
 // process-fatal alongside HIP.
+#if defined(__x86_64__)
+// f32 -> bf16 for code that lowers the conversion to a libcall. LLVM emits
+// `__truncsfbf2` on x86 when the target has no AVX512-BF16 (`vcvtneps2bf16`):
+// every explicit TESSERA_JIT_TARGET level (none includes avx512bf16) and a
+// host without it (Super-Bear, Zen 2). The symbol is not reliably exported by
+// the process (libgcc only recently gained it), so the engine resolves it
+// here, as for memrefCopy. Round to nearest even; a NaN stays a NaN with its
+// sign and the quiet bit set -- compiler-rt's semantics. The x86-64 ABI
+// returns __bf16 in xmm0, so the return type must be __bf16, not uint16_t.
+__bf16 tesseraTruncSfBf2(float value) {
+  uint32_t bits;
+  std::memcpy(&bits, &value, sizeof bits);
+  uint16_t out;
+  if ((bits & 0x7fffffffu) > 0x7f800000u)
+    out = static_cast<uint16_t>((bits >> 16) | 0x0040u);
+  else
+    out = static_cast<uint16_t>((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
+  __bf16 result;
+  std::memcpy(&result, &out, sizeof result);
+  return result;
+}
+#endif
+
 struct TesseraUnrankedMemRef {
   int64_t rank;
   void *descriptor;
@@ -1362,6 +1385,11 @@ void *tessera_jit_compile(const char *mlir_text) {
         map[interner("memrefCopy")] = {
             llvm::orc::ExecutorAddr::fromPtr(&tesseraMemrefCopy),
             llvm::JITSymbolFlags::Exported};
+#if defined(__x86_64__)
+        map[interner("__truncsfbf2")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&tesseraTruncSfBf2),
+            llvm::JITSymbolFlags::Exported};
+#endif
         return map;
       });
   if (objectDump && *objectDump) {

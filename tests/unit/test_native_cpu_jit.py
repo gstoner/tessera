@@ -640,3 +640,23 @@ def test_jit_target_splits_the_compile_cache(monkeypatch):
     host = _host_x86_level()
     if host is not None:
         assert run(host) == 1
+
+
+@pytest.mark.parametrize("elem", ["f16", "bf16"])
+@pytest.mark.parametrize("level", _LEVELS)
+def test_low_precision_runs_at_each_supported_level(monkeypatch, level, elem):
+    """No named level includes AVX512-BF16, so an explicit level lowers
+    f32 -> bf16 to the `__truncsfbf2` libcall; the engine must resolve it
+    (Codex review on PR #1110). Same check as
+    test_low_precision_attention_runs_through_jit, at each level."""
+    host = _host_x86_level()
+    if host is None or _LEVELS.index(level) > _LEVELS.index(host):
+        pytest.skip(f"this host ({host or 'not x86_64'}) cannot run {level} code")
+    monkeypatch.setenv("TESSERA_JIT_TARGET", level)
+    rtol, atol = _DTYPE_TOL[elem]
+    fn = ts.jit(target="cpu")(_attn)
+    a, b, c = _f32(4, 8), _f32(8, 6), _f32(6, 5)
+    got, used_jit = _ran_through_jit(fn, *(_as_elem(x, elem) for x in (a, b, c)))
+    assert used_jit, f"{level}/{elem}: did not route through the tessera_jit lane"
+    np.testing.assert_allclose(np.asarray(got).astype(np.float32),
+                               _softmax(a @ b) @ c, rtol=rtol, atol=atol)

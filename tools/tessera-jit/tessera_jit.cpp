@@ -1298,10 +1298,11 @@ void *tessera_jit_compile(const char *mlir_text) {
   // host. The TM must outlive ExecutionEngine::create (the transformer runs
   // synchronously inside it); this local does.
   //
-  // With an explicit TESSERA_JIT_TARGET level, the same TargetMachine is also
-  // handed to ExecutionEngine::create so the code generator emits that level
-  // too; a TargetMachine used only by the optimizer would leave ORC's own
-  // detectHost() machine generating host code.
+  // With an explicit TESSERA_JIT_TARGET level, a TargetMachine for that level
+  // is also handed to ExecutionEngine::create, so the code generator emits
+  // the level as well as the optimizer planning for it (V1 evidence: an
+  // x86-64-v3 build on Zen 5 carries ymm and no zmm; the v4 build carries
+  // zmm). Without one, ExecutionEngine detects the host, as before.
   std::unique_ptr<llvm::TargetMachine> hostTM;
   std::unique_ptr<llvm::TargetMachine> codegenTM;
   if (!target.cpu.empty()) {

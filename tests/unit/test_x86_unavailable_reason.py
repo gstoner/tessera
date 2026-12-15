@@ -30,6 +30,7 @@ def test_non_x86_host_names_its_architecture(monkeypatch):
     import platform
 
     monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(xn, "_host_cpu_features", lambda: None)
     reason = xn.unavailable_reason()
     assert reason is not None and "it is arm64, not x86_64" in reason
 

@@ -234,19 +234,20 @@ def _host_refusal(architecture: str) -> str | None:
         return None
     if architecture != X86_AVX512_ARCHITECTURE:
         return f"unsupported x86 native architecture {architecture!r}"
-    import platform
-
-    machine = platform.machine().lower()
-    if machine not in {"x86_64", "amd64"}:
-        return (
-            f"this host cannot run the {architecture} image: it is {machine or 'unknown'}, "
-            "not x86_64; evaluate on an AVX-512 x86 box"
-        )
     features = _host_cpu_features()
     if features is None:
+        # The gate is the feature set; the machine only words the message.
+        import platform
+
+        machine = platform.machine().lower() or "unknown"
+        cause = (
+            "/proc/cpuinfo is unreadable"
+            if machine in {"x86_64", "amd64"}
+            else f"it is {machine}, not x86_64"
+        )
         return (
-            f"this host cannot run the {architecture} image: /proc/cpuinfo is "
-            "unreadable (not a Linux x86 host); evaluate on an AVX-512 x86 box"
+            f"this host cannot run the {architecture} image: {cause}; "
+            "evaluate on an AVX-512 x86 box"
         )
     missing = sorted(_AVX512_IMAGE_FEATURES - features)
     if missing:

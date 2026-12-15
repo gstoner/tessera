@@ -254,6 +254,8 @@ void captureSignatures(ModuleOp module, llvm::StringMap<FuncSig> &sigs) {
 // registerSymbols call in tessera_jit_compile for why that dlopen is
 // process-fatal alongside HIP.
 #if defined(__x86_64__)
+// Software float conversions the JIT resolves in-process.
+//
 // f32 -> bf16 for code that lowers the conversion to a libcall. LLVM emits
 // `__truncsfbf2` on x86 when the target has no AVX512-BF16 (`vcvtneps2bf16`):
 // every explicit TESSERA_JIT_TARGET level (none includes avx512bf16) and a
@@ -273,6 +275,72 @@ __bf16 tesseraTruncSfBf2(float value) {
   __bf16 result;
   std::memcpy(&result, &out, sizeof result);
   return result;
+}
+
+// f16 <-> f32 for targets without F16C (`x86-64`, `x86-64-v2`): LLVM lowers
+// the conversions to `__extendhfsf2` / `__truncsfhf2`. Bit manipulation only,
+// so this library (built for baseline x86-64) emits no libcall of its own.
+// The ABI passes and returns _Float16 in xmm0.
+float tesseraExtendHfSf2(_Float16 value) {
+  uint16_t h;
+  std::memcpy(&h, &value, sizeof h);
+  uint32_t sign = uint32_t(h & 0x8000u) << 16;
+  uint32_t exponent = (h >> 10) & 0x1fu;
+  uint32_t mantissa = h & 0x3ffu;
+  uint32_t bits;
+  if (exponent == 0x1fu) {
+    bits = sign | 0x7f800000u | (mantissa << 13); // inf / NaN
+  } else if (exponent != 0) {
+    bits = sign | ((exponent + 112u) << 23) | (mantissa << 13);
+  } else if (mantissa == 0) {
+    bits = sign; // signed zero
+  } else {
+    // Subnormal half: normalize into an f32 normal.
+    uint32_t shift = 0;
+    while ((mantissa & 0x400u) == 0) {
+      mantissa <<= 1;
+      ++shift;
+    }
+    mantissa &= 0x3ffu;
+    bits = sign | ((113u - shift) << 23) | (mantissa << 13);
+  }
+  float out;
+  std::memcpy(&out, &bits, sizeof out);
+  return out;
+}
+
+_Float16 tesseraTruncSfHf2(float value) {
+  uint32_t bits;
+  std::memcpy(&bits, &value, sizeof bits);
+  uint16_t sign = uint16_t((bits >> 16) & 0x8000u);
+  uint32_t absBits = bits & 0x7fffffffu;
+  uint16_t h;
+  if (absBits > 0x7f800000u) {
+    h = uint16_t(sign | 0x7e00u | ((absBits >> 13) & 0x3ffu)); // quiet NaN
+  } else if (absBits >= 0x477ff000u) {
+    h = uint16_t(sign | 0x7c00u); // rounds to or past the largest half: inf
+  } else if (absBits >= 0x38800000u) {
+    // Normal half: rebias, round to nearest even on the 13 dropped bits.
+    uint32_t r = absBits - 0x38000000u;
+    r += 0x0fffu + ((r >> 13) & 1u);
+    h = uint16_t(sign | (r >> 13));
+  } else if (absBits >= 0x33000000u) {
+    // Subnormal half (incl. values that round up to the smallest normal).
+    uint32_t exponent = absBits >> 23;
+    uint32_t mantissa = (absBits & 0x7fffffu) | 0x800000u;
+    uint32_t shift = 126u - exponent; // 14..24
+    uint32_t halfway = 1u << (shift - 1);
+    uint32_t rest = mantissa & ((1u << shift) - 1u);
+    uint32_t q = mantissa >> shift;
+    if (rest > halfway || (rest == halfway && (q & 1u)))
+      ++q;
+    h = uint16_t(sign | q);
+  } else {
+    h = sign; // underflows to signed zero
+  }
+  _Float16 out;
+  std::memcpy(&out, &h, sizeof out);
+  return out;
 }
 #endif
 
@@ -1388,6 +1456,12 @@ void *tessera_jit_compile(const char *mlir_text) {
 #if defined(__x86_64__)
         map[interner("__truncsfbf2")] = {
             llvm::orc::ExecutorAddr::fromPtr(&tesseraTruncSfBf2),
+            llvm::JITSymbolFlags::Exported};
+        map[interner("__extendhfsf2")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&tesseraExtendHfSf2),
+            llvm::JITSymbolFlags::Exported};
+        map[interner("__truncsfhf2")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&tesseraTruncSfHf2),
             llvm::JITSymbolFlags::Exported};
 #endif
         return map;

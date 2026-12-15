@@ -307,7 +307,8 @@ def test_scan_parses_every_ods_form() -> None:
 # 701 -> 703: Graph tessera.count_nonzero and tessera.top_k (Apple GPU descriptors).
 # 706 -> 707: schedule.argreduce (AR-DECODE-PROGRAM-1 S1b, sm_120 row argmax).
 # 707 -> 709: schedule.embedding_gather and tile.embedding_gather_kernel (AR-DECODE S1c).
-_DECLARED_OP_RECORDS = 709
+# 709 -> 706: X86-ISA-TIER-1 S2 deleted three producer-less tessera_x86 directives.
+_DECLARED_OP_RECORDS = 706
 
 
 def test_scan_calls_a_known_consumed_op_consumed() -> None:

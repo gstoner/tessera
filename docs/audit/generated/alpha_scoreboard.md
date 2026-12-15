@@ -28,7 +28,7 @@ MLIR passes. A cell is alpha-complete only when all five stages are
 | Graph-input `package_*` constructors | 44 |
 | Packagers that delegate to a runtime compiler / library | 0 |
 | `emit/*` source emitters (`KernelEmitter` subclasses) | 5 |
-| Target IR ops without a required contract | 104 |
+| Target IR ops without a required contract | 103 |
 
 `tests/unit/test_alpha_scoreboard.py` ratchets these counts and the
 per-stage / per-lane native counts against

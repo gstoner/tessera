@@ -13,6 +13,11 @@ NVIDIA_DIALECT = (
 ROCM_PASS = "tessera-opt: Unknown command line argument '--lower-tile-to-rocm=arch=gfx1201'."
 ROCM_EXEC = "error: 'tessera-rocm-executable' does not refer to a registered pass"
 NVIDIA_TOOLS = "NVIDIA native packaging tools unavailable: ['tessera-nvidia-opt', 'ptxas']"
+X86_DIALECT = (
+    "scheduled compiler boundary --pass-pipeline=builtin.module(tessera-x86-executable{family=softmax "
+    "input=tile output=target arch=x86_64_base}) failed: <stdin>:3:8: error: tessera_x86 Target IR "
+    "is unavailable; rebuild with TESSERA_BUILD_X86_BACKEND=ON"
+)
 TOOL = Path("/fake/tessera-opt")
 
 
@@ -32,6 +37,14 @@ def test_nvidia_dialect_refusal_skips_only_when_dialect_is_unregistered(driver):
     assert "tessera_nvidia dialect not registered" in backend_absence.backend_absence_reason(NVIDIA_DIALECT)
     probes(driver, dialects={"tessera", "tessera_nvidia"})
     assert backend_absence.backend_absence_reason(NVIDIA_DIALECT) is None
+
+
+def test_x86_dialect_refusal_skips_only_when_the_selected_driver_lacks_it(driver):
+    probes(driver, dialects={"tessera", "tessera_nvidia"})
+    reason = backend_absence.backend_absence_reason(X86_DIALECT)
+    assert "tessera_x86 dialect not registered" in reason and str(TOOL) in reason
+    probes(driver, dialects={"tessera", "tessera_x86"})
+    assert backend_absence.backend_absence_reason(X86_DIALECT) is None
 
 
 @pytest.mark.parametrize("text,name", [(ROCM_PASS, "lower-tile-to-rocm"), (ROCM_EXEC, "tessera-rocm-executable")])

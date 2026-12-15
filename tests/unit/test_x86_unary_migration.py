@@ -26,7 +26,7 @@ def test_direct_unary_uses_native_schedule_not_graph_constructor(monkeypatch, fa
 @pytest.mark.parametrize('family', ['softmax', 'reduce'])
 def test_direct_unary_reuses_only_the_exact_compiled_package(monkeypatch, family):
     if not x86_native.tools_available_for_architecture(x86_native.X86_AVX512_ARCHITECTURE):
-        pytest.skip('x86 native image toolchain required')
+        pytest.skip(x86_native.unavailable_reason() or '')
     module = _module(family=family, target='x86')
     scheduled_kernel._X86_GRAPH_CACHE.clear()
     x86_native._SCHEDULED_UNARY_PACKAGE_CACHE.clear()
@@ -54,7 +54,7 @@ def test_direct_unary_reuses_only_the_exact_compiled_package(monkeypatch, family
 @pytest.mark.parametrize('family', ['softmax', 'reduce'])
 def test_scheduled_unary_package_cache_keeps_exact_artifact_and_pipeline(monkeypatch, family):
     if not x86_native.tools_available_for_architecture(x86_native.X86_AVX512_ARCHITECTURE):
-        pytest.skip('x86 native image toolchain required')
+        pytest.skip(x86_native.unavailable_reason() or '')
     artifact = scheduled_kernel.lower_scheduled_kernel(
         _module(family=family, target='x86'), target='x86'
     )
@@ -103,7 +103,7 @@ def test_relabelled_foreign_native_parent_refuses(monkeypatch):
         x86_native.package_scheduled_kernel(forged, pipeline_name='test')
 
 
-@pytest.mark.skipif(not x86_native.tools_available(), reason='x86 native image toolchain required')
+@pytest.mark.skipif(not x86_native.tools_available(), reason=x86_native.unavailable_reason() or '')
 @pytest.mark.parametrize('family', ['softmax', 'reduce'])
 def test_direct_migrated_package_executes(family):
     import numpy as np
@@ -138,7 +138,7 @@ def test_direct_entry_refuses_wrong_family_before_lowering(monkeypatch, family):
 
 
 @pytest.mark.parametrize('kind', ['sum', 'mean', 'max'])
-@pytest.mark.skipif(not x86_native.tools_available(), reason='x86 native image toolchain required')
+@pytest.mark.skipif(not x86_native.tools_available(), reason=x86_native.unavailable_reason() or '')
 def test_keepdims_reduction_executes_native_parent(kind, monkeypatch):
     import numpy as np
     from tessera import runtime as rt
@@ -166,7 +166,7 @@ def test_keepdims_reduction_executes_native_parent(kind, monkeypatch):
 
 
 @pytest.mark.parametrize('family',['softmax','reduce'])
-@pytest.mark.skipif(not x86_native.tools_available_for_architecture(x86_native.X86_BASE_ARCHITECTURE), reason='baseline x86 toolchain required')
+@pytest.mark.skipif(not x86_native.tools_available_for_architecture(x86_native.X86_BASE_ARCHITECTURE), reason=x86_native.unavailable_reason_for_architecture(x86_native.X86_BASE_ARCHITECTURE) or '')
 def test_baseline_unary_uses_its_native_parent(family,monkeypatch):
     module=_module(family=family,target='x86')
     monkeypatch.setattr(baseline,'emit_softmax_tile_ir',lambda **kw:pytest.fail('Graph constructor used'))

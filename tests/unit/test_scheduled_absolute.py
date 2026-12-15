@@ -29,7 +29,7 @@ def test_absolute_exact_package_cache_reuses_native_image_and_refuses_drift(monk
     from tessera.compiler import x86_native as x
 
     if not x.tools_available_for_architecture(x.X86_AVX512_ARCHITECTURE):
-        pytest.skip('x86 native image toolchain required')
+        pytest.skip(x.unavailable_reason() or '')
     artifact = lower_absolute(absolute_module())
     x._SCHEDULED_UNARY_PACKAGE_CACHE.clear()
     real_lower = x._lower

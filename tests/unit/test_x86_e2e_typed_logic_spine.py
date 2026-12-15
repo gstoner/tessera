@@ -5,6 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from tessera.compiler.x86_native import unavailable_reason as _x86_unavailable_reason
+
 from tessera import runtime as rt
 from tessera.compiler.canonical_compile import canonical_compile
 from tessera.compiler.graph_ir import GraphIRFunction, GraphIRModule, IRArg, IROp, IRType
@@ -156,7 +158,7 @@ _BITWISE_REFS = {
 }
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 @pytest.mark.parametrize("op_name", tuple(_COMPARE_REFS))
 def test_compare_descriptor_matches_numpy_including_nan(op_name) -> None:
     a = np.array([0.0, 1.0, np.nan, -2.0, np.inf] * 11, dtype=np.float32)
@@ -164,7 +166,7 @@ def test_compare_descriptor_matches_numpy_including_nan(op_name) -> None:
     np.testing.assert_array_equal(_launch(op_name, (a, b)), _COMPARE_REFS[op_name](a, b))
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 @pytest.mark.parametrize("op_name", tuple(_LOGICAL_REFS))
 def test_logical_descriptor_matches_numpy(op_name) -> None:
     rng = np.random.default_rng(8630)
@@ -174,7 +176,7 @@ def test_logical_descriptor_matches_numpy(op_name) -> None:
     np.testing.assert_array_equal(_launch(op_name, inputs), _LOGICAL_REFS[op_name](*inputs))
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 @pytest.mark.parametrize("op_name", tuple(_BITWISE_REFS))
 def test_bitwise_descriptor_matches_numpy(op_name) -> None:
     rng = np.random.default_rng(8631)

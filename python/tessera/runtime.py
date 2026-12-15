@@ -14718,6 +14718,8 @@ def _execute_rocm_compiled_norm_backward(artifact: RuntimeArtifact, args: Any) -
 # ─────────────────────────────────────────────────────────────────────────────
 _x86_elementwise_runtime: ctypes.CDLL | None = None
 _x86_elementwise_loaded = False
+#: Why the last ctypes load of the image failed, quoted by skip messages.
+_x86_elementwise_load_error: str | None = None
 
 
 def _x86_elementwise_lib_path() -> Optional[Path]:
@@ -14748,7 +14750,7 @@ def _load_x86_elementwise() -> ctypes.CDLL | None:
     set is not executable on this host.  Admission precedes ``ctypes.CDLL`` so
     an incompatible ELF constructor can never turn a capability query into
     SIGILL; callers treat None as "no x86 compiled lane" and skip cleanly."""
-    global _x86_elementwise_runtime, _x86_elementwise_loaded
+    global _x86_elementwise_runtime, _x86_elementwise_loaded, _x86_elementwise_load_error
     if _x86_elementwise_loaded:
         return _x86_elementwise_runtime
     _x86_elementwise_loaded = True
@@ -14764,7 +14766,8 @@ def _load_x86_elementwise() -> ctypes.CDLL | None:
         return None
     try:
         lib = ctypes.CDLL(str(path))
-    except OSError:
+    except OSError as exc:
+        _x86_elementwise_load_error = f"{path}: {exc}"
         return None
     c_f32 = ctypes.POINTER(ctypes.c_float)
     c_i64 = ctypes.POINTER(ctypes.c_int64)
@@ -15214,6 +15217,29 @@ def _load_x86_elementwise() -> ctypes.CDLL | None:
 def _x86_elementwise_available() -> bool:
     """True iff the AVX-512 elementwise lib loads on this host."""
     return _load_x86_elementwise() is not None
+
+
+def _x86_elementwise_unavailable_reason() -> str:
+    """Why the AVX-512 elementwise lane is unavailable, for a skip message.
+
+    A host without AVX-512 refuses the image before ``ctypes.CDLL`` even when
+    the library is built and loadable; that is "this host cannot evaluate the
+    lane", and it must not read as "not built" (a defect on a host that has
+    AVX-512).  Called only after ``_x86_elementwise_available()`` is False.
+    """
+    from tessera.compiler.x86_native import (
+        X86_AVX512_ARCHITECTURE,
+        _host_refusal,
+    )
+
+    if refusal := _host_refusal(X86_AVX512_ARCHITECTURE):
+        return refusal
+    if _x86_elementwise_lib_path() is None:
+        return ("libtessera_x86_elementwise.so is not built "
+                "(configure with -DTESSERA_BUILD_X86_BACKEND=ON)")
+    if _x86_elementwise_load_error:
+        return f"libtessera_x86_elementwise.so failed to load: {_x86_elementwise_load_error}"
+    return "libtessera_x86_elementwise.so is unavailable for an unrecorded reason"
 
 
 #: op_name -> reduce kind index (must match avx512_reduce_f32.cpp).

@@ -212,38 +212,95 @@ def _library_path(architecture: str = X86_AVX512_ARCHITECTURE) -> Path | None:
     return None
 
 
-def host_supports_architecture(architecture: str) -> bool:
-    """Whether loading an image for *architecture* is safe on this host."""
+def _host_cpu_features() -> frozenset[str] | None:
+    """The CPU feature flags /proc/cpuinfo reports, or None when it is unreadable."""
 
-    if architecture == X86_BASE_ARCHITECTURE:
-        return True
-    if architecture != X86_AVX512_ARCHITECTURE:
-        return False
     try:
         with open("/proc/cpuinfo", encoding="utf-8") as cpuinfo:
-            features = {
+            return frozenset(
                 feature
                 for line in cpuinfo
                 if line.startswith(("flags", "Features"))
                 for feature in line.partition(":")[2].split()
-            }
+            )
     except OSError:
-        return False
-    return _AVX512_IMAGE_FEATURES <= features
+        return None
+
+
+def _host_refusal(architecture: str) -> str | None:
+    """Why this host cannot load an *architecture* image, or None if it can."""
+
+    if architecture == X86_BASE_ARCHITECTURE:
+        return None
+    if architecture != X86_AVX512_ARCHITECTURE:
+        return f"unsupported x86 native architecture {architecture!r}"
+    features = _host_cpu_features()
+    if features is None:
+        # The gate is the feature set; the machine only words the message.
+        import platform
+
+        machine = platform.machine().lower() or "unknown"
+        cause = (
+            "/proc/cpuinfo is unreadable"
+            if machine in {"x86_64", "amd64"}
+            else f"it is {machine}, not x86_64"
+        )
+        return (
+            f"this host cannot run the {architecture} image: {cause}; "
+            "evaluate on an AVX-512 x86 box"
+        )
+    missing = sorted(_AVX512_IMAGE_FEATURES - features)
+    if missing:
+        return (
+            f"this host cannot run the {architecture} image: CPU lacks "
+            f"{', '.join(missing)}; evaluate on an AVX-512 x86 box"
+        )
+    return None
+
+
+def host_supports_architecture(architecture: str) -> bool:
+    """Whether loading an image for *architecture* is safe on this host."""
+
+    return _host_refusal(architecture) is None
+
+
+def unavailable_reason_for_architecture(architecture: str) -> str | None:
+    """The first reason the *architecture* native route is unavailable, or None.
+
+    Skip messages quote this so a lane that cannot run says *why*: a host
+    without AVX-512 (an honest "cannot evaluate here") must never read as a
+    build that forgot the library, which is a defect on a host that has it.
+    The host is checked first because on such a host the build state is moot.
+    """
+
+    if refusal := _host_refusal(architecture):
+        return refusal
+    if _tessera_opt() is None:
+        return "tessera-opt is not built (no build/tools/tessera-opt/tessera-opt, TESSERA_OPT or TESSERA_BUILD_DIR)"
+    if _library_path(architecture) is None:
+        library = (
+            "libtessera_x86_base.so"
+            if architecture == X86_BASE_ARCHITECTURE
+            else "libtessera_x86_elementwise.so"
+        )
+        return f"{library} is not built (configure with -DTESSERA_BUILD_X86_BACKEND=ON)"
+    return None
 
 
 def tools_available_for_architecture(architecture: str) -> bool:
-    return (
-        _tessera_opt() is not None
-        and _library_path(architecture) is not None
-        and host_supports_architecture(architecture)
-    )
+    return unavailable_reason_for_architecture(architecture) is None
 
 
 def tools_available() -> bool:
     """Whether the default AVX-512 native packaging route is available."""
 
     return tools_available_for_architecture(X86_AVX512_ARCHITECTURE)
+
+
+def unavailable_reason() -> str | None:
+    """Why the default AVX-512 native packaging route is unavailable, or None."""
+
+    return unavailable_reason_for_architecture(X86_AVX512_ARCHITECTURE)
 
 
 def supports_native_package(module: GraphIRModule) -> bool:
@@ -1597,6 +1654,7 @@ __all__ = [
     "requests_matmul", "requests_reduction", "requests_softmax",
     "supports_attention", "supports_cohort2", "supports_elementwise", "supports_promoted_elementwise",
     "supports_matmul", "supports_promoted_matmul", "supports_reduction",
-    "host_supports_architecture", "supports_native_package", "supports_softmax",
-    "tools_available", "tools_available_for_architecture",
+    "host_supports_architecture", "unavailable_reason_for_architecture",
+    "supports_native_package", "supports_softmax",
+    "tools_available", "tools_available_for_architecture", "unavailable_reason",
 ]

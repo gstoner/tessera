@@ -26,7 +26,7 @@ from tessera import runtime as rt
 
 def _x86_or_skip():
     if not rt._x86_elementwise_available():
-        pytest.skip("libtessera_x86_elementwise.so not built/loadable")
+        pytest.skip(rt._x86_elementwise_unavailable_reason())
 
 
 def _rocm_or_skip():

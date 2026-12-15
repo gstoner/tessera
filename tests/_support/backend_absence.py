@@ -26,6 +26,11 @@ from tests._support.environment import nvidia_cuda_tool
 
 _NVIDIA_DIALECT_REFUSAL = "requires the registered NVIDIA Target IR dialect"
 _NVIDIA_TOOLS_REFUSAL = "NVIDIA native packaging tools unavailable:"
+# TileToX86Pass's refusal when the driver was built without the x86 Target IR
+# dialect. On Super-Bear the sm_120 lane's TESSERA_OPT names the NVIDIA-only
+# build-nvidia-cuda driver, which turned ~670 x86 compile tests red although the
+# box's own build/ registers tessera_x86 (X86-ISA-TIER-1 S1).
+_X86_DIALECT_REFUSAL = "tessera_x86 Target IR is unavailable"
 _UNKNOWN_ROCM_PASS = re.compile(r"Unknown command line argument '--(lower-tile-to-rocm)")
 _UNREGISTERED_PASS = re.compile(r"'(tessera-rocm-executable)' does not refer to a registered pass")
 # Any backend-owned pass a driver does not register, as an option or inside a
@@ -147,6 +152,13 @@ def backend_absence_reason(text: str) -> str | None:
         if driver is not None and "tessera_nvidia" not in compiler_tool.registered_dialects(driver):
             return ("this host's tessera-opt has no NVIDIA backend "
                     "(tessera_nvidia dialect not registered); evaluate on an NVIDIA box")
+        return None
+
+    if _X86_DIALECT_REFUSAL in text:
+        if driver is not None and "tessera_x86" not in compiler_tool.registered_dialects(driver):
+            return (f"the selected tessera-opt ({driver}) has no x86 backend "
+                    "(tessera_x86 dialect not registered); select a driver built with "
+                    "TESSERA_BUILD_X86_BACKEND=ON to evaluate these lanes")
         return None
 
     tools = _missing_nvidia_tools(text)

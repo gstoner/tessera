@@ -5,6 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from tessera.compiler.x86_native import unavailable_reason as _x86_unavailable_reason
+
 from tessera import runtime as rt
 from tessera.compiler.graph_ir import GraphIRFunction, GraphIRModule, IRArg, IROp, IRType
 from tessera.compiler.x86_native import (
@@ -124,7 +126,7 @@ def _launch(op_name: str, inputs: tuple[np.ndarray, ...]) -> np.ndarray:
     return output
 
 
-@pytest.mark.skipif(not tools_available(), reason="x86 compiler/shared library unavailable")
+@pytest.mark.skipif(not tools_available(), reason=_x86_unavailable_reason() or "")
 def test_cohort2_descriptors_match_oracles() -> None:
     rng = np.random.default_rng(86220)
     x = np.ascontiguousarray(rng.normal(size=(3, 17)), dtype=np.float32)

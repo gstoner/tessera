@@ -40,6 +40,13 @@ _HAVE_CC = (
     and x86._cc() is not None
     and shutil.which(x86._cc()) is not None
 )
+#: The gate's real cause: a Zen 2 host has a C compiler but no x86-64-v4, and
+#: must not read as a host missing its toolchain.
+_NO_CC_REASON = (
+    "needs an x86-64-v4 (AVX-512) host; this host is not one"
+    if not _IS_X86_HOST
+    else "needs a C compiler on this x86-64-v4 host (see backend/x86/todo.md X86-1)"
+)
 
 
 # ── 1. Registration + emit (host-free) ────────────────────────────────────────
@@ -151,7 +158,7 @@ _CHAINS = [
 ]
 
 
-@pytest.mark.skipif(not _HAVE_CC, reason="needs an x86 host with a C compiler (see backend/x86/todo.md X86-1)")
+@pytest.mark.skipif(not _HAVE_CC, reason=_NO_CC_REASON)
 @pytest.mark.parametrize("region", _CHAINS, ids=lambda r: f"{r.epilogue}/{r.reduction}/{r.prologue}")
 def test_x86_kernel_runs_and_matches_numpy(region):
     runner = get_runner("x86_c")
@@ -206,7 +213,7 @@ def test_x86_missing_required_buffer_declines_not_segfault(
     assert "ok" in p.stdout
 
 
-@pytest.mark.skipif(not _HAVE_CC, reason="needs an x86 host with a C compiler (see backend/x86/todo.md X86-1)")
+@pytest.mark.skipif(not _HAVE_CC, reason=_NO_CC_REASON)
 def test_x86_residual_path_matches_numpy():
     region = F.FusedRegion(epilogue=("gelu",), residual=True)
     rng = np.random.default_rng(1)
@@ -218,7 +225,7 @@ def test_x86_residual_path_matches_numpy():
     assert np.allclose(out, region.reference(A, B, None, R), atol=1e-3)
 
 
-@pytest.mark.skipif(not _HAVE_CC, reason="needs an x86 host with a C compiler (see backend/x86/todo.md X86-1)")
+@pytest.mark.skipif(not _HAVE_CC, reason=_NO_CC_REASON)
 def test_x86_dynamic_route_materializes_strided_layout_and_records_guards():
     runner = x86.X86CRunner()
     region = F.FusedRegion(epilogue=("relu",))
@@ -240,7 +247,7 @@ def test_x86_dynamic_route_materializes_strided_layout_and_records_guards():
     }
 
 
-@pytest.mark.skipif(not _HAVE_CC, reason="needs an x86 host with a C compiler (see backend/x86/todo.md X86-1)")
+@pytest.mark.skipif(not _HAVE_CC, reason=_NO_CC_REASON)
 @pytest.mark.parametrize(
     ("a_layout", "b_layout"),
     [
@@ -323,7 +330,7 @@ def test_force_aocl_dlp_raises_when_unavailable():
                   OP_FUSED_REGION, "x86", force="x86_aocl_dlp")
 
 
-@pytest.mark.skipif(not _HAVE_CC, reason="needs an x86 host with a C compiler (see backend/x86/todo.md X86-1)")
+@pytest.mark.skipif(not _HAVE_CC, reason=_NO_CC_REASON)
 def test_x86_arbiter_falls_to_generic_when_aocl_absent():
     # With AOCL-DLP unavailable, the arbiter runs the generic C lane on Zen — the
     # crown-jewel slot is empty, the floor still executes and F4-gates.

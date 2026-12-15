@@ -15,10 +15,12 @@ Plan: [`docs/audit/compiler/X86_ISA_TIER_PLAN.md`](../../compiler/X86_ISA_TIER_P
 The default CPU `@jit` path (`tools/tessera-jit`) already builds for the host
 it runs on (`detectHost()`), so a named ISA tier waits until x86 code is
 compiled on one host and run on another; the `x86` target lane stays
-AVX-512-only because its only non-AVX-512 fleet host is the NVIDIA box. Open
-now: S1 — Super-Bear `build/` with `TESSERA_BUILD_X86_BACKEND=ON` and an x86
-pattern in `tests/_support/backend_absence.py`, so the ~670 Zen 2 x86 unit
-failures become named skips; S2 — delete the producer-less
+AVX-512-only because its only non-AVX-512 fleet host is the NVIDIA box.
+**S1 landed 2026-12-14:** x86 skips name their real cause (CPU lacks AVX-512,
+library not built, or the selected `tessera-opt` lacks `tessera_x86` — the
+last via `tests/_support/backend_absence.py`); Super-Bear and Princess-Luna
+x86 unit sweeps both 0 failed. Open
+now: S2 — delete the producer-less
 `avx512_gemm_microkernel`, `pack_b_panel` and `elementwise` directives and
 their #29 waivers; S3 — derive `tessera-jit`'s GEMM register tile from the host
 instead of the fixed `[8, 16, 16]`, which needs all 16 ymm on AVX2. Deferred

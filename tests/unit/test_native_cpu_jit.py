@@ -435,9 +435,9 @@ def test_register_tile_override_runs_correctly(monkeypatch):
     """``TESSERA_JIT_REG_TILES`` pins the tile (the paired A/B timing uses
     it); every pinned tile must still give the numpy result."""
     monkeypatch.setenv("TESSERA_JIT_VECTORIZE", "1")
-    # The compile cache is keyed on MLIR text alone, so without this every
-    # tile after the first would reuse the first tile's engine.
-    monkeypatch.setattr(jb, "_CACHE_ENABLED", False)
+    # The compile cache keys on the tile setting too, so each tile must get a
+    # fresh compile with the cache left on (before the key carried the
+    # setting, every tile after the first reused the first tile's engine).
     rng = np.random.default_rng(1)
     S = 128
     a = rng.standard_normal((S, S)).astype(np.float32)
@@ -455,6 +455,32 @@ def test_register_tile_override_runs_correctly(monkeypatch):
         assert jb.invocation_count() == n0 + 1, tile
         assert jb.compile_count() > c0, f"{tile}: no fresh compile"
         np.testing.assert_allclose(out, a @ b + c, rtol=1e-3, atol=1e-3)
+
+
+def test_compile_cache_keys_on_codegen_env(monkeypatch):
+    """Changing a codegen setting inside a process recompiles; returning to
+    an earlier setting reuses that setting's engine. Before the key carried
+    the settings, the second compile below was a cache hit on code built
+    under the first tile."""
+    monkeypatch.setattr(jb, "_CACHE_ENABLED", True)
+    monkeypatch.setenv("TESSERA_JIT_VECTORIZE", "1")
+    # An odd shape so no earlier test left this module in the cache.
+    a = _f32(13, 17)
+    b = _f32(13, 17)
+
+    def run(tile):
+        monkeypatch.setenv("TESSERA_JIT_REG_TILES", tile)
+        c0 = jb.compile_count()
+        np.testing.assert_array_equal(jb.jit_add(a, b), a + b)
+        return jb.compile_count() - c0
+
+    first = run("8,16,16")
+    assert run("8,16,16") == 0, "same setting must hit the cache"
+    assert run("4,16,16") == 1, "a changed setting must recompile"
+    assert run("8,16,16") == 0, "the first setting's engine must still be cached"
+    assert first in (0, 1)
+    monkeypatch.delenv("TESSERA_JIT_VECTORIZE")
+    assert run("8,16,16") == 1, "unsetting the vectorize lane must recompile"
 
 
 def test_vectorize_env_does_not_break_non_matmul_modules(monkeypatch):

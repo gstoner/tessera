@@ -13,6 +13,8 @@ Shared contract changed: `tools/tessera-jit`'s opt-in vectorize lane (`TESSERA_J
 
 Outcome: **validated on the Mac (M1 Max, macOS 27.2, Homebrew LLVM 23.1.1)**. Paired, interleaved f32 GEMM, 15 rounds x best-of-5, results checked against numpy: the host tile takes 0.770 / 0.759 / 0.663x the old tile's time at n = 256 / 512 / 1024 (66->87, 68->90, 58->87 GFLOP/s). `test_native_cpu_jit.py` passes, including `test_register_tile_fits_the_host_register_file` and `test_register_tile_override_runs_correctly`. This is an Apple CPU (host JIT) result only.
 
+Follow-up 2026-12-15 (same sync key): the shared CPU JIT compile cache (`_jit_boundary.compile_module`) now keys on `TESSERA_JIT_VECTORIZE`, `TESSERA_JIT_VECTORIZE_MAXDIM`, `TESSERA_JIT_CACHE_TILES` and `TESSERA_JIT_REG_TILES` as well as the MLIR text, so changing one inside a process recompiles instead of reusing the old engine. Results were never wrong; the setting was ignored. Unchanged settings hit the cache exactly as before.
+
 ## E2E-REAL-6F-rank-dtype-less-2026-12-13 — a tensor annotation without a rank or dtype declares nothing
 
 Owner: **E2E-REAL-6F**; sync `E2E-REAL-6F-rank-dtype-less-2026-12-13`; log: [2026-12-13 entry](../../compiler/INTEGRATED_COMPILER_LOG.md#2026-12-13--e2e-real-6f-a-tensor-annotation-without-a-rank-or-dtype-declares-nothing).

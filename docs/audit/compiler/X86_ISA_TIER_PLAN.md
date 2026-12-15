@@ -2,7 +2,7 @@
 audit_role: plan
 plan_state: open
 owner: x86 backend / compiler foundation
-last_updated: 2026-12-14
+last_updated: 2026-12-15
 ---
 
 # x86 ISA tiers: what to do now, and what waits
@@ -87,9 +87,18 @@ Measured on origin/main (2026-12-14) unless stated:
 
 S3 is a performance change, so each host's result is its own claim and none
 transfers: the Mac's gain says nothing about AVX2, so Super-Bear was measured
-on its own (2026-12-14, after WSL came back up). The compile cache keys on MLIR text
-only, so a tile change inside one process needs `_CACHE_ENABLED = False` or a
-fresh compile handle.
+on its own (2026-12-14, after WSL came back up).
+
+**Follow-up landed 2026-12-15: the CPU JIT compile cache keys on its codegen
+settings.** `_jit_boundary.compile_module` keyed on MLIR text alone, so
+changing `TESSERA_JIT_VECTORIZE`, `TESSERA_JIT_VECTORIZE_MAXDIM`,
+`TESSERA_JIT_CACHE_TILES` or `TESSERA_JIT_REG_TILES` inside one process reused
+the engine built under the old value (results stayed correct; the setting was
+silently ignored, and S3's A/B harness had to turn the cache off). The key now
+carries each variable's value, with unset distinct from `""` (the C++ side
+tests `TESSERA_JIT_VECTORIZE` for presence). `test_jit_cache_env_key.py`
+(no built library needed) fails if `tessera_jit.cpp` reads a `TESSERA_JIT_*`
+variable classified neither as codegen nor as print-only (`TRACE`, `DUMP`).
 
 ## 4. Deferred, with the trigger that reopens each
 

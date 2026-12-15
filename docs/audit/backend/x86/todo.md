@@ -26,7 +26,10 @@ failed). **S3 landed 2026-12-14:** the opt-in
 vectorize lane (`TESSERA_JIT_VECTORIZE`) derives its matmul register tile's M
 from the host — AVX-512 keeps `[8, 16, 16]` (Tajasarus: unchanged,
 0.998–1.002×), AVX2 and NEON get `[4, 16, 16]` (Super-Bear AVX2: 0.75–0.82× the old time;
-Mac NEON: 0.66–0.77×). Deferred work and
+Mac NEON: 0.66–0.77×). **Follow-up 2026-12-15:** the CPU JIT compile
+cache keys on the four codegen env settings as well as the MLIR text, so a
+changed setting recompiles instead of silently reusing the old engine; a
+source scan keeps the list in step with `tessera_jit.cpp`. Deferred work and
 the trigger for each are in the plan's §4.
 
 Sibling outcomes: ROCm, NVIDIA — **not applicable**; S1–S2 are x86

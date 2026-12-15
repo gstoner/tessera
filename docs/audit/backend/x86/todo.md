@@ -22,11 +22,11 @@ last via `tests/_support/backend_absence.py`); Super-Bear and Princess-Luna
 x86 unit sweeps both 0 failed. **S2 landed 2026-12-14:** the
 producer-less `avx512_gemm_microkernel`, `pack_b_panel` and `elementwise`
 directives and their #29 waivers are deleted (Mac + Tajasarus phase2 lit 0
-failed). **S3 landed 2026-12-14, Super-Bear timing owed:** the opt-in
+failed). **S3 landed 2026-12-14:** the opt-in
 vectorize lane (`TESSERA_JIT_VECTORIZE`) derives its matmul register tile's M
 from the host — AVX-512 keeps `[8, 16, 16]` (Tajasarus: unchanged,
-0.998–1.002×), AVX2 and NEON get `[4, 16, 16]` (Mac: 0.66–0.77× the old time).
-The AVX2 result is unmeasured: Super-Bear was unreachable. Deferred work and
+0.998–1.002×), AVX2 and NEON get `[4, 16, 16]` (Super-Bear AVX2: 0.75–0.82× the old time;
+Mac NEON: 0.66–0.77×). Deferred work and
 the trigger for each are in the plan's §4.
 
 Sibling outcomes: ROCm, NVIDIA — **not applicable**; S1–S2 are x86

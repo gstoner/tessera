@@ -150,7 +150,7 @@ A v4 host cannot show a v3 build is free of AVX-512 by running it (Decision
 | Slice | What | State |
 |---|---|---|
 | V1 | `TESSERA_JIT_TARGET=x86-64[-v2\|-v3\|-v4]` makes `tessera-jit` compile for that level: one `TargetMachine` with that CPU drives both the LLVM optimizer and the code generator (it is passed to `ExecutionEngine::create`, not only to the optimizer), the vectorize lane's register tile follows the level, and a host that lacks a level's features refuses the compile naming them. Unset or `host` keeps `detectHost()`. `_jit_boundary.jit_target()` reports it; the compile cache keys on it; `TESSERA_JIT_OBJECT_DUMP` writes the generated object | **landed 2026-12-15** (evidence below) |
-| V2 | Route the `x86` target's families through generated code at a declared level, family by family with a differential against the C kernels (E2E-REAL-6, Decision #31). Design (owner, 2026-12-15): the x86 route's own Tile kernels are lowered to LLVM, not handed to `tessera-jit` -- one lowering authority | **elementwise unary/binary landed 2026-12-15** (evidence below); other families and reaching a level from `@jit(target="x86")` open |
+| V2 | Route the `x86` target's families through generated code at a declared level, family by family with a differential against the C kernels (E2E-REAL-6, Decision #31). Design (owner, 2026-12-15): the x86 route's own Tile kernels are lowered to LLVM, not handed to `tessera-jit` -- one lowering authority | **elementwise unary/binary landed 2026-12-15**; the canonical x86 selector takes a declared level (`x86_level`) 2026-12-16 (evidence below); other families open |
 | V3 | Paired v3-vs-v4 timing on Zen 5 per family, so the arbiter can pick between levels on measurement (Decision #28) | open |
 
 **V1 evidence (2026-12-15).** A vectorized f32 `matmul + add` run through
@@ -217,7 +217,29 @@ on purpose:** the C kernel computes `mod` fused in its 16-lane body but
 unfused in its scalar tail; the generated kernel fuses everywhere, so it
 equals the C kernel's body and is compared to it only on tail-free lengths.
 
-Open in V2: the remaining families, and reaching a level from
-`@jit(target="x86")` (today the driver selects the native x86 route only on an
-AVX-512 host, so Super-Bear never packages it); that wiring needs the measured
-promotion rules to know about levels.
+**V2 selector (2026-12-16): `canonical_compile(module, target="x86",
+options={"x86_level": level})`.** The canonical x86 selector is
+`driver.canonical_compile_options`; it turns native packaging on only when a
+module meets the measured promotion rules *and* the host has AVX-512, so
+Super-Bear never packaged anything. (The earlier note here said
+`@jit(target="x86")` makes that choice; it does not -- the forward `@jit` call
+compiles a CPU plan and does not take the x86 native descriptor route, so the
+selector is where a level belongs.) With `x86_level`:
+
+* elementwise unary/binary f32 is admitted and packaged as generated code for
+  that level (`x86_native.generated_level_refusal` is the admission);
+* any other family, an unknown level, a level the host cannot run, missing
+  LLVM tools, `package_native=False`, or `x86_level` on another target refuse
+  with the reason. A level is a contract about the code, so it never falls
+  back to the AVX-512 kernels silently (Decision #21a);
+* the measured promotion thresholds are **not** applied: they compare the
+  AVX-512 C kernels with the retained route, and say nothing about generated
+  code. A 33-element binary op, which the AVX-512 selector retains, is
+  packaged at a declared level;
+* the level is recorded on the `x86-native-package` trace event and in the
+  package provenance.
+
+Without `x86_level` nothing changes. Choosing a level automatically (for
+example v3 on a host without AVX-512) is a measured decision and belongs to V3.
+
+Open in V2: the remaining families.

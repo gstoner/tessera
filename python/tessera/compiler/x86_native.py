@@ -383,14 +383,51 @@ def native_package_kind(module: GraphIRModule) -> str | None:
     return None
 
 
+def generated_level_refusal(module: GraphIRModule, level: str) -> str | None:
+    """Why ``module`` cannot be packaged as generated code at x86-64 *level*.
+
+    X86-ISA-TIER-1 V2: the canonical selector consults this when a caller
+    declares ``x86_level``. It admits elementwise unary/binary f32, the
+    families with a generated kernel, and then requires this host to run that
+    level and the LLVM tools to build it. None means the request is admitted.
+    """
+    from . import native_x86_kernel
+
+    if level not in X86_GENERATED_LEVELS:
+        return f"unknown x86 level {level!r}; expected one of {', '.join(X86_GENERATED_LEVELS)}"
+    kind = native_package_kind(module)
+    covered = "x86 generated kernels at a declared level cover elementwise unary/binary f32 only"
+    if kind != "elementwise":
+        return f"{covered}, not {kind or 'a module with no x86 native contract'}"
+    if not supports_elementwise(module):
+        return f"{covered}; this elementwise request has no static Schedule/Tile contract"
+    try:
+        subfamily = native_x86_kernel.admit(module).subfamily
+    except ValueError as exc:
+        return f"{covered}: {exc}"
+    if subfamily not in _GENERATED_ELEMENTWISE:
+        return f"{covered}, not elementwise/{subfamily}"
+    return unavailable_reason_for_architecture(level)
+
+
 def package_native(
     module: GraphIRModule,
     *,
     pipeline_name: str,
+    level: str | None = None,
 ) -> X86NativePackage:
-    """Compile the canonical typed x86 package selected for ``module``."""
+    """Compile the canonical typed x86 package selected for ``module``.
+
+    *level* generates the kernel for that x86-64 level (X86-ISA-TIER-1 V2);
+    only the elementwise family accepts one.
+    """
 
     kind = native_package_kind(module)
+    if level is not None:
+        if kind != "elementwise":
+            raise ValueError(
+                f"x86 generated kernels at a declared level do not cover {kind}")
+        return package_elementwise(module, pipeline_name=pipeline_name, level=level)
     if kind == "softmax":
         return package_softmax(module, pipeline_name=pipeline_name)
     if kind == "reduction":
@@ -1794,6 +1831,7 @@ __all__ = [
     "X86_LOGICAL_KINDS", "X86_TRANSCENDENTAL_KINDS", "X86_WHERE_KINDS",
     "emit_attention_tile_ir", "emit_matmul_tile_ir",
     "native_package_kind", "package_attention", "package_matmul",
+    "generated_level_refusal",
     "package_native", "package_scheduled_kernel", "package_scheduled_matmul",
     "emit_attention_graph_ir", "package_attention_backward_semantics",
     "package_scheduled_attention", "package_scheduled_attention_backward",

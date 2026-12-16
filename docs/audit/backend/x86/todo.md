@@ -42,7 +42,10 @@ target's elementwise unary/binary f32 kernels are generated from the same Tile
 op (`tessera-x86-executable{level=...}` → `tessera-x86-generated-to-llvm` →
 `llc -mcpu=<level>`) instead of calling the AVX-512 shim; bit-exact against the
 C kernels on both Zen 5 boxes and against an IEEE reference on all three x86
-boxes, including Super-Bear at v3 (plan §5).
+boxes, including Super-Bear at v3 (plan §5). Since 2026-12-16 the canonical
+x86 selector takes it: `canonical_compile(..., target="x86",
+options={"x86_level": level})` packages those families as generated code and
+refuses every other family with the reason.
 Deferred work and the trigger for each are in the plan's §4; the v3 slices are
 in §5.
 

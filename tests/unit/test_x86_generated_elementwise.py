@@ -244,3 +244,99 @@ def test_host_refusal_names_the_missing_features() -> None:
         assert reason is not None and "not x86_64" in reason
     elif reason is not None and "CPU lacks" in reason:
         assert "avx512f" in reason
+
+
+# ---------------------------------------------------------------------------
+# The canonical x86 selector at a declared level (canonical_compile x86_level).
+# ---------------------------------------------------------------------------
+
+
+def _softmax_module() -> GraphIRModule:
+    t = IRType("tensor<4x8xf32>", ("4", "8"), "fp32")
+    return GraphIRModule(functions=[GraphIRFunction(
+        name="x86_generated_softmax", args=[IRArg("x", t)], result_types=[t],
+        body=[IROp(result="o", op_name="tessera.softmax", operands=["%x"],
+                   operand_types=[str(t)], result_type=str(t), kwargs={"axis": -1})],
+        return_values=["%o"],
+    )])
+
+
+def test_selector_refuses_a_family_without_generated_kernels() -> None:
+    from tessera.compiler.canonical_compile import canonical_compile
+
+    with pytest.raises(ValueError, match="cover elementwise unary/binary f32 only, not softmax"):
+        canonical_compile(_softmax_module(), target="x86", options={"x86_level": "x86-64-v3"},
+                          enable_tool_validation=False)
+
+
+def test_selector_refuses_an_unknown_level_and_a_conflicting_request() -> None:
+    from tessera.compiler.canonical_compile import canonical_compile
+    from tessera.compiler.driver import compile_graph_module
+
+    with pytest.raises(ValueError, match="unknown x86 level 'x86-64-v5'"):
+        canonical_compile(_module("tessera.add", 8), target="x86",
+                          options={"x86_level": "x86-64-v5"}, enable_tool_validation=False)
+    with pytest.raises(ValueError, match="package_native=False conflicts"):
+        canonical_compile(_module("tessera.add", 8), target="x86",
+                          options={"x86_level": "x86-64-v3", "package_native": False},
+                          enable_tool_validation=False)
+    with pytest.raises(ValueError, match="applies only to target='x86'"):
+        compile_graph_module(_module("tessera.add", 8), source_origin="test", target="cpu",
+                             options={"x86_level": "x86-64-v3"})
+
+
+def test_selector_refuses_a_level_this_host_cannot_run() -> None:
+    from tessera.compiler.canonical_compile import canonical_compile
+
+    beyond = [level for level in LEVELS if not x86_native.host_supports_architecture(level)]
+    if not beyond:
+        pytest.skip("this host runs every x86-64 level; no refusal to observe")
+    level = beyond[0]
+    with pytest.raises(ValueError, match=f"cannot run {level} code"):
+        canonical_compile(_module("tessera.sqrt", 8), target="x86",
+                          options={"x86_level": level}, enable_tool_validation=False)
+
+
+@pytest.mark.parametrize("op_name,n", [
+    ("tessera.sqrt", 1000),
+    # 33 elements: the measured binary threshold (16K elements) would retain
+    # this on the AVX-512 route; a declared level does not apply it.
+    ("tessera.maximum", 33),
+    ("tessera.mod", 1024),
+])
+def test_selector_packages_and_runs_generated_code_at_each_host_level(op_name: str, n: int) -> None:
+    from tessera.compiler.canonical_compile import canonical_compile
+
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    levels = _host_levels()
+    if not levels:
+        pytest.skip(x86_native._level_host_refusal(LEVELS[0]) or "no runnable x86-64 level")
+    inputs = _inputs(op_name, n)
+    kind = (UNARY | BINARY)[op_name]
+    want = _reference(kind, inputs)
+    for level in levels:
+        result = canonical_compile(_module(op_name, n), target="x86",
+                                   options={"x86_level": level}, enable_tool_validation=False)
+        assert result.executable, result.reason
+        image, descriptor = result.native_image, result.launch_descriptor
+        assert image is not None and descriptor is not None
+        assert image.architecture == level
+        assert descriptor.entry_symbol.startswith("tessera_x86_gen_")
+        events = [event for event in result.bundle.trace_events
+                  if event.pass_name == "x86-native-package"]
+        assert events and events[-1].metadata.get("x86_level") == level
+        artifact = result.to_runtime_artifact()
+        assert artifact.metadata["compiler_path"] == "x86_native_descriptor"
+        output = np.full(inputs[0].shape, np.float32(12345.0))
+        names = [binding.name for binding in descriptor.buffers]
+        values: dict[str, object] = dict(zip(names[:-1], inputs))
+        values[names[-1]] = output
+        values["N"] = output.size
+        launched = rt.launch(artifact, values)
+        assert launched["ok"] is True, launched.get("reason")
+        assert launched["execution_kind"] == "native_cpu"
+        if kind == "mod":
+            np.testing.assert_allclose(output, want, rtol=1e-6, atol=1e-6, equal_nan=True)
+        else:
+            assert _same_bits(output, want), f"{level} {kind} differs from the IEEE reference"

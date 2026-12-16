@@ -150,7 +150,7 @@ A v4 host cannot show a v3 build is free of AVX-512 by running it (Decision
 | Slice | What | State |
 |---|---|---|
 | V1 | `TESSERA_JIT_TARGET=x86-64[-v2\|-v3\|-v4]` makes `tessera-jit` compile for that level: one `TargetMachine` with that CPU drives both the LLVM optimizer and the code generator (it is passed to `ExecutionEngine::create`, not only to the optimizer), the vectorize lane's register tile follows the level, and a host that lacks a level's features refuses the compile naming them. Unset or `host` keeps `detectHost()`. `_jit_boundary.jit_target()` reports it; the compile cache keys on it; `TESSERA_JIT_OBJECT_DUMP` writes the generated object | **landed 2026-12-15** (evidence below) |
-| V2 | Route the `x86` target's families through the generated lane at a declared level, family by family with a differential against the C kernels (E2E-REAL-6, Decision #31) | open |
+| V2 | Route the `x86` target's families through generated code at a declared level, family by family with a differential against the C kernels (E2E-REAL-6, Decision #31). Design (owner, 2026-12-15): the x86 route's own Tile kernels are lowered to LLVM, not handed to `tessera-jit` -- one lowering authority | **elementwise unary/binary landed 2026-12-15** (evidence below); other families and reaching a level from `@jit(target="x86")` open |
 | V3 | Paired v3-vs-v4 timing on Zen 5 per family, so the arbiter can pick between levels on measurement (Decision #28) | open |
 
 **V1 evidence (2026-12-15).** A vectorized f32 `matmul + add` run through
@@ -186,3 +186,38 @@ to signed zero and the helper rounds (compiler-rt semantics). **So bf16
 results on denormal inputs differ between `host` mode on an AVX512-BF16 part
 and an explicit level** — the denormal-mode numerics key in the design notes
 above, measured; levels are tolerance-equal, not bit-equal.
+
+**V2 first family (2026-12-15): elementwise unary and binary f32.** The x86
+Target IR calls the hand-written `tessera_x86_avx512_{unary,binary}_f32`. With
+`tessera-x86-executable{... level=<level>}` (Python:
+`x86_native.package_elementwise(..., level=...)`), the new
+`tessera-x86-generate-elementwise` pass gives that call a compiler-generated
+definition with the same C ABI, specialized to its kind: a vector loop at the
+level's f32 width (4 / 4 / 8 / 16 lanes for `x86-64` / `-v2` / `-v3` / `-v4`)
+plus a scalar tail, in `scf` + `arith` + `math` ops. `tessera-x86-generated-
+to-llvm` lowers it, and `mlir-translate`, `llc -mcpu=<level>` and `ld.lld
+-shared` build the image. The runtime launch path is unchanged. The
+`tessera_x86.abi_call` marker records `abi = "tessera_x86_generated"` and the
+level, so the arbiter can tell generated work from delegated shim work
+(Decision #28). Families other than elementwise unary/binary refuse a level.
+
+| Host | IEEE reference, every level it can run (9 unary + 8 binary kinds, n = 1, 7, 33, 1000) | AVX-512 C kernel, bit for bit | image registers |
+|---|---|---|---|
+| Tajasarus (Zen 5) | all four levels pass | pass, all levels | pass |
+| Princess-Luna (Zen 5) | all four levels pass | pass, all levels | pass |
+| Super-Bear (Zen 2) | `x86-64`, `-v2`, `-v3` pass; v4 refused naming the missing AVX-512 features | n/a (no AVX-512) | pass |
+
+`test_x86_generated_elementwise.py`: Tajasarus 346 passed, Princess-Luna 346
+passed, Super-Bear 210 passed / 136 skipped (v4 and C-kernel cases). The image
+check disassembles the generated object: `-v3` carries ymm and no zmm, `-v4`
+zmm, `x86-64` neither. Lit fixture `phase2/x86_generated_elementwise.mlir`
+passes on Tajasarus (assertions-ON LLVM), where phase2 is 214/214 and the x86
+unit suites are 3566 passed / 173 skipped. **One semantic difference is kept
+on purpose:** the C kernel computes `mod` fused in its 16-lane body but
+unfused in its scalar tail; the generated kernel fuses everywhere, so it
+equals the C kernel's body and is compared to it only on tail-free lengths.
+
+Open in V2: the remaining families, and reaching a level from
+`@jit(target="x86")` (today the driver selects the native x86 route only on an
+AVX-512 host, so Super-Bear never packages it); that wiring needs the measured
+promotion rules to know about levels.

@@ -1003,7 +1003,7 @@ def package_cohort2(module: GraphIRModule, *, pipeline_name: str) -> X86NativePa
         raise ValueError("x86 native cohort 2 requires one supported static f32 operation")
     return package_scheduled_kernel(
         scheduled_kernel.lower_scheduled_kernel(module, target="x86"),
-        pipeline_name=pipeline_name, level=level,
+        pipeline_name=pipeline_name,
     )
 
 

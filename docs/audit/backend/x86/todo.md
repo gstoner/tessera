@@ -32,8 +32,13 @@ changed setting recompiles instead of silently reusing the old engine; a
 source scan keeps the list in step with `tessera_jit.cpp`. **Also
 2026-12-15:** the `cpu` toolchain identity (Decision #11) now carries the host
 CPU's machine, model, x86-64 level and codegen-relevant ISA features, so a CPU
-measurement misses on any other CPU. Deferred work and the trigger for each
-are in the plan's §4.
+measurement misses on any other CPU. **Owner decision 2026-12-15:**
+x86-64-v3 (AVX2) is a supported target, proved on Super-Bear (plan §5).
+**V1 landed 2026-12-15:** `TESSERA_JIT_TARGET=x86-64[-v2|-v3|-v4]` compiles
+the CPU JIT for that level; a v3 build on Zen 5 carries ymm and no zmm, runs
+on Super-Bear, and v4 is refused there naming the missing AVX-512 features.
+Deferred work and the trigger for each are in the plan's §4; the v3 slices are
+in §5.
 
 Sibling outcomes: ROCm, NVIDIA — **not applicable**; S1–S2 are x86
 build/Target IR changes and S3 changes only the host CPU JIT lane. Apple CPU —

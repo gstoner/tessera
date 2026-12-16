@@ -253,6 +253,97 @@ void captureSignatures(ModuleOp module, llvm::StringMap<FuncSig> &sigs) {
 // so the engine never loads libmlir_c_runner_utils.so — see the
 // registerSymbols call in tessera_jit_compile for why that dlopen is
 // process-fatal alongside HIP.
+#if defined(__x86_64__)
+// Software float conversions the JIT resolves in-process.
+//
+// f32 -> bf16 for code that lowers the conversion to a libcall. LLVM emits
+// `__truncsfbf2` on x86 when the target has no AVX512-BF16 (`vcvtneps2bf16`):
+// every explicit TESSERA_JIT_TARGET level (none includes avx512bf16) and a
+// host without it (Super-Bear, Zen 2). The symbol is not reliably exported by
+// the process (libgcc only recently gained it), so the engine resolves it
+// here, as for memrefCopy. Round to nearest even; a NaN stays a NaN with its
+// sign and the quiet bit set -- compiler-rt's semantics. The x86-64 ABI
+// returns __bf16 in xmm0, so the return type must be __bf16, not uint16_t.
+__bf16 tesseraTruncSfBf2(float value) {
+  uint32_t bits;
+  std::memcpy(&bits, &value, sizeof bits);
+  uint16_t out;
+  if ((bits & 0x7fffffffu) > 0x7f800000u)
+    out = static_cast<uint16_t>((bits >> 16) | 0x0040u);
+  else
+    out = static_cast<uint16_t>((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
+  __bf16 result;
+  std::memcpy(&result, &out, sizeof result);
+  return result;
+}
+
+// f16 <-> f32 for targets without F16C (`x86-64`, `x86-64-v2`): LLVM lowers
+// the conversions to `__extendhfsf2` / `__truncsfhf2`. Bit manipulation only,
+// so this library (built for baseline x86-64) emits no libcall of its own.
+// The ABI passes and returns _Float16 in xmm0.
+float tesseraExtendHfSf2(_Float16 value) {
+  uint16_t h;
+  std::memcpy(&h, &value, sizeof h);
+  uint32_t sign = uint32_t(h & 0x8000u) << 16;
+  uint32_t exponent = (h >> 10) & 0x1fu;
+  uint32_t mantissa = h & 0x3ffu;
+  uint32_t bits;
+  if (exponent == 0x1fu) {
+    bits = sign | 0x7f800000u | (mantissa << 13); // inf / NaN
+  } else if (exponent != 0) {
+    bits = sign | ((exponent + 112u) << 23) | (mantissa << 13);
+  } else if (mantissa == 0) {
+    bits = sign; // signed zero
+  } else {
+    // Subnormal half: normalize into an f32 normal.
+    uint32_t shift = 0;
+    while ((mantissa & 0x400u) == 0) {
+      mantissa <<= 1;
+      ++shift;
+    }
+    mantissa &= 0x3ffu;
+    bits = sign | ((113u - shift) << 23) | (mantissa << 13);
+  }
+  float out;
+  std::memcpy(&out, &bits, sizeof out);
+  return out;
+}
+
+_Float16 tesseraTruncSfHf2(float value) {
+  uint32_t bits;
+  std::memcpy(&bits, &value, sizeof bits);
+  uint16_t sign = uint16_t((bits >> 16) & 0x8000u);
+  uint32_t absBits = bits & 0x7fffffffu;
+  uint16_t h;
+  if (absBits > 0x7f800000u) {
+    h = uint16_t(sign | 0x7e00u | ((absBits >> 13) & 0x3ffu)); // quiet NaN
+  } else if (absBits >= 0x477ff000u) {
+    h = uint16_t(sign | 0x7c00u); // rounds to or past the largest half: inf
+  } else if (absBits >= 0x38800000u) {
+    // Normal half: rebias, round to nearest even on the 13 dropped bits.
+    uint32_t r = absBits - 0x38000000u;
+    r += 0x0fffu + ((r >> 13) & 1u);
+    h = uint16_t(sign | (r >> 13));
+  } else if (absBits >= 0x33000000u) {
+    // Subnormal half (incl. values that round up to the smallest normal).
+    uint32_t exponent = absBits >> 23;
+    uint32_t mantissa = (absBits & 0x7fffffu) | 0x800000u;
+    uint32_t shift = 126u - exponent; // 14..24
+    uint32_t halfway = 1u << (shift - 1);
+    uint32_t rest = mantissa & ((1u << shift) - 1u);
+    uint32_t q = mantissa >> shift;
+    if (rest > halfway || (rest == halfway && (q & 1u)))
+      ++q;
+    h = uint16_t(sign | q);
+  } else {
+    h = sign; // underflows to signed zero
+  }
+  _Float16 out;
+  std::memcpy(&out, &h, sizeof out);
+  return out;
+}
+#endif
+
 struct TesseraUnrankedMemRef {
   int64_t rank;
   void *descriptor;
@@ -497,7 +588,50 @@ struct HostVectorModel {
   unsigned registers = 0;
 };
 
-static HostVectorModel hostVectorModel() {
+// ── codegen target (X86-ISA-TIER-1 V1) ─────────────────────────────────────
+//
+// TESSERA_JIT_TARGET selects what the JIT generates code for:
+//   unset or "host"  — the running CPU (JITTargetMachineBuilder::detectHost),
+//                      the behaviour before this option existed;
+//   "x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4"
+//                    — that x86-64 psABI level and nothing above it, so code
+//                      compiled on a Zen 5 host at x86-64-v3 contains no
+//                      AVX-512 and runs on any AVX2 host.
+// An explicit level is only compiled on a host that can run it: a missing
+// feature refuses the compile with the features named, never a SIGILL later.
+// The level drives both the LLVM optimizer's cost model and the code
+// generator (one TargetMachine for both), and the vectorize lane's register
+// tile.
+struct JitTarget {
+  std::string name;  // "host" or the level
+  std::string cpu;   // empty: detect the host
+  HostVectorModel model;
+  std::string error; // non-empty: refuse the compile
+};
+
+struct X86Level {
+  const char *name;
+  unsigned vectorBits;
+  unsigned registers;
+  // LLVM feature names this level adds over the previous one.
+  std::vector<llvm::StringRef> adds;
+};
+
+static const std::vector<X86Level> &x86Levels() {
+  static const std::vector<X86Level> levels = {
+      {"x86-64", 128, 16, {"sse2"}},
+      {"x86-64-v2", 128, 16,
+       {"cx16", "sahf", "popcnt", "sse3", "ssse3", "sse4.1", "sse4.2"}},
+      {"x86-64-v3", 256, 16,
+       {"avx", "avx2", "bmi", "bmi2", "f16c", "fma", "lzcnt", "movbe",
+        "xsave"}},
+      {"x86-64-v4", 512, 32,
+       {"avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"}},
+  };
+  return levels;
+}
+
+static HostVectorModel detectedHostVectorModel() {
   HostVectorModel h;
   llvm::Triple triple(llvm::sys::getProcessTriple());
   llvm::StringMap<bool> features = llvm::sys::getHostCPUFeatures();
@@ -522,6 +656,55 @@ static HostVectorModel hostVectorModel() {
   }
   return h;
 }
+
+static JitTarget selectedTarget() {
+  JitTarget t;
+  const char *e = ::getenv("TESSERA_JIT_TARGET");
+  std::string requested = e ? std::string(e) : std::string();
+  if (requested.empty() || requested == "host") {
+    t.name = "host";
+    t.model = detectedHostVectorModel();
+    return t;
+  }
+  t.name = requested;
+  const auto &levels = x86Levels();
+  size_t index = levels.size();
+  for (size_t i = 0; i < levels.size(); ++i)
+    if (requested == levels[i].name)
+      index = i;
+  if (index == levels.size()) {
+    t.error = "TESSERA_JIT_TARGET='" + requested +
+              "' is not a known target (host, x86-64, x86-64-v2, "
+              "x86-64-v3, x86-64-v4)";
+    return t;
+  }
+  llvm::Triple triple(llvm::sys::getProcessTriple());
+  if (triple.getArch() != llvm::Triple::x86_64) {
+    t.error = "TESSERA_JIT_TARGET=" + requested + " needs an x86_64 host; "
+              "this host is " + triple.getArchName().str();
+    return t;
+  }
+  llvm::StringMap<bool> features = llvm::sys::getHostCPUFeatures();
+  std::string missing;
+  for (size_t i = 0; i <= index; ++i)
+    for (llvm::StringRef f : levels[i].adds) {
+      auto it = features.find(f);
+      if (it == features.end() || !it->second)
+        missing += (missing.empty() ? "" : ", ") + f.str();
+    }
+  if (!missing.empty()) {
+    t.error = "TESSERA_JIT_TARGET=" + requested +
+              ": this host's CPU lacks " + missing +
+              ", so code for that level cannot run here";
+    return t;
+  }
+  t.cpu = levels[index].name;
+  t.model.vectorBits = levels[index].vectorBits;
+  t.model.registers = levels[index].registers;
+  return t;
+}
+
+static HostVectorModel hostVectorModel() { return selectedTarget().model; }
 
 static RegisterTile registerTileFor(const HostVectorModel &h,
                                     unsigned elemBits) {
@@ -1072,6 +1255,18 @@ int tessera_jit_register_tile(int elem_bits, int64_t *out) {
   return 0;
 }
 
+// The codegen target this library would compile for now (TESSERA_JIT_TARGET):
+// "<name>;<cpu>;<vector bits>;<error>" — cpu empty for the detected host,
+// error empty when the target can be compiled here. Valid until the next
+// tessera_jit_* call on this thread.
+const char *tessera_jit_target_info(void) {
+  thread_local std::string storage;
+  JitTarget t = selectedTarget();
+  storage = t.name + ";" + t.cpu + ";" + std::to_string(t.model.vectorBits) +
+            ";" + t.error;
+  return storage.c_str();
+}
+
 int tessera_jit_has_clifford(void) {
 #ifdef TESSERA_JIT_HAVE_CLIFFORD
   return 1;
@@ -1086,6 +1281,11 @@ int tessera_jit_has_clifford(void) {
 void *tessera_jit_compile(const char *mlir_text) {
   g_lastError.clear();
   ensureNativeTargetInit();
+  const JitTarget target = selectedTarget();
+  if (!target.error.empty()) {
+    setError("tessera_jit: " + target.error);
+    return nullptr;
+  }
   auto jm = std::make_unique<JitModule>();
 
   DialectRegistry registry;
@@ -1188,8 +1388,28 @@ void *tessera_jit_compile(const char *mlir_text) {
   // the native CPU (apple-m1…) + features (NEON/FMA) so -O3 vectorizes for the
   // host. The TM must outlive ExecutionEngine::create (the transformer runs
   // synchronously inside it); this local does.
+  //
+  // With an explicit TESSERA_JIT_TARGET level, a TargetMachine for that level
+  // is also handed to ExecutionEngine::create, so the code generator emits
+  // the level as well as the optimizer planning for it (V1 evidence: an
+  // x86-64-v3 build on Zen 5 carries ymm and no zmm; the v4 build carries
+  // zmm). Without one, ExecutionEngine detects the host, as before.
   std::unique_ptr<llvm::TargetMachine> hostTM;
-  if (auto tmb = llvm::orc::JITTargetMachineBuilder::detectHost()) {
+  std::unique_ptr<llvm::TargetMachine> codegenTM;
+  if (!target.cpu.empty()) {
+    llvm::orc::JITTargetMachineBuilder tmb{
+        llvm::Triple(llvm::sys::getProcessTriple())};
+    tmb.setCPU(target.cpu);
+    for (auto *slot : {&hostTM, &codegenTM}) {
+      auto tmOrErr = tmb.createTargetMachine();
+      if (!tmOrErr) {
+        setError("tessera_jit: cannot build a TargetMachine for " +
+                 target.cpu + ": " + llvm::toString(tmOrErr.takeError()));
+        return nullptr;
+      }
+      *slot = std::move(*tmOrErr);
+    }
+  } else if (auto tmb = llvm::orc::JITTargetMachineBuilder::detectHost()) {
     if (auto tmOrErr = tmb->createTargetMachine())
       hostTM = std::move(*tmOrErr);
     else
@@ -1205,9 +1425,14 @@ void *tessera_jit_compile(const char *mlir_text) {
                                                           /*sizeLevel=*/0,
                                                           /*targetMachine=*/hostTM.get());
   opts.transformer = optimizingTransformer;
-  auto expectedEngine = ExecutionEngine::create(*jm->module, opts);
+  const char *objectDump = ::getenv("TESSERA_JIT_OBJECT_DUMP");
+  if (objectDump && *objectDump)
+    opts.enableObjectDump = true;
+  auto expectedEngine =
+      ExecutionEngine::create(*jm->module, opts, std::move(codegenTM));
   if (!expectedEngine) {
-    setError("tessera_jit: ExecutionEngine::create failed");
+    setError("tessera_jit: ExecutionEngine::create failed: " +
+             llvm::toString(expectedEngine.takeError()));
     return nullptr;
   }
   jm->engine = std::move(*expectedEngine);
@@ -1228,8 +1453,32 @@ void *tessera_jit_compile(const char *mlir_text) {
         map[interner("memrefCopy")] = {
             llvm::orc::ExecutorAddr::fromPtr(&tesseraMemrefCopy),
             llvm::JITSymbolFlags::Exported};
+#if defined(__x86_64__)
+        map[interner("__truncsfbf2")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&tesseraTruncSfBf2),
+            llvm::JITSymbolFlags::Exported};
+        map[interner("__extendhfsf2")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&tesseraExtendHfSf2),
+            llvm::JITSymbolFlags::Exported};
+        map[interner("__truncsfhf2")] = {
+            llvm::orc::ExecutorAddr::fromPtr(&tesseraTruncSfHf2),
+            llvm::JITSymbolFlags::Exported};
+#endif
         return map;
       });
+  if (objectDump && *objectDump) {
+    // Diagnostic: write the generated object so a test can inspect the
+    // instructions (e.g. no AVX-512 in an x86-64-v3 build on a Zen 5 host).
+    // ORC compiles on first lookup, so materialize the module first.
+    for (const auto &entry : jm->signatures) {
+      auto fn = jm->engine->lookup("_mlir_ciface_" + entry.getKey().str());
+      if (!fn)
+        llvm::consumeError(fn.takeError());
+      else
+        break;
+    }
+    jm->engine->dumpToObjectFile(objectDump);
+  }
   g_compiles.fetch_add(1, std::memory_order_relaxed);
   return jm.release();
 }

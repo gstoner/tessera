@@ -72,6 +72,8 @@ Measured on origin/main (2026-12-14) unless stated:
    neither for x86 today.
 2. A v3 tier in the `x86` target lane would run on one fleet host, the NVIDIA
    box, whose CPU is not an x86 proof host. Nothing routes work there.
+   **Superseded 2026-12-15 by owner decision:** v3 is now a target and
+   Super-Bear is its proof host (§5).
 3. The cost sits in identity and churn: `zen5-avx512` appears at 159 sites,
    including what identifies a built artifact and committed baselines.
 4. Retiring the C-kernel lane as a lowering authority is E2E-REAL-6 work and
@@ -120,9 +122,9 @@ that cannot be read records `unavailable`, never a guess.
 
 | Deferred work | Reopen when |
 |---|---|
-| Explicit tier attribute (`x86-64-v2/v3/v4` + features) on generated functions, replacing `detectHost()` | x86 code is compiled on one host and run on another (AOT export, a shared compile cache), or a non-AVX-512 x86 target becomes a goal |
+| A level carried in the IR (`#tessera_x86.target<level, features>` on generated functions) rather than a JIT setting | x86 code is compiled on one host and run on another (AOT export, a shared compile cache); V1 below already lets the JIT compile for a named level |
 | Multi-tier AOT image with a load-time resolver | an AOT x86 artifact must run on more than one CPU generation; keep C kernels (whole-target `-mavx512*`) out of any shared image (the SIGILL class in Decision #19) |
-| `x86_64_v3` in the `x86` target lane | a v3-only x86 host becomes a proof host |
+| A v3 image in the `x86` target lane's C-kernel route (`tessera-x86-executable`) | not planned: the owner's direction (§5) is v3 through generated code; the C kernels stay AVX-512 arbiter candidates (Decision #28) |
 | Retiring `tessera-x86-executable` as a lowering authority | E2E-REAL-6 reaches the x86 families, family by family with a differential (Decision #31); C kernels stay as arbiter candidates (Decision #28) |
 | `tessera_x86` ops for bf16 dot (`vdpbf16ps`) and u8×s8 dot (`vpdpbusd`) | a generated v4 path needs them; MLIR 23's `x86` dialect has `avx512.dot` (bf16) but its int8 dots are signed×signed `vpdpbssd`, which no fleet host has, so u8×s8 has no upstream op |
 
@@ -132,3 +134,55 @@ key (reduction order, contraction, transcendental implementation, denormal
 mode), and tiers are tolerance-equal under one key, never bit-equal; selection
 between tiers is measured, not "highest wins"; Strix Halo's AVX-512 datapath
 width is unverified. The full draft is in git history at 5e2e7ecaf.
+
+## 5. x86-64-v3 as a target (owner decision 2026-12-15)
+
+The owner made **x86-64-v3 (AVX2, FMA, F16C, BMI; no AVX-512) a supported x86
+target**, reopening two §4 rows. The direction is a backend that scales from a
+base without AVX-512 up to AVX-512 on the MLIR/LLVM flow — overlapping
+instruction sets, one code path — not a second set of hand-written kernels.
+**Proof hosts:** Super-Bear (Zen 2) is the only fleet x86 without AVX-512, so
+it alone can show v3 code runs where v4 is absent; Tajasarus and Princess-Luna
+(Zen 5, v4) must also run v3 code, since a level is a subset of the one above.
+A v4 host cannot show a v3 build is free of AVX-512 by running it (Decision
+#19's standing lesson), so that claim is checked on the generated object.
+
+| Slice | What | State |
+|---|---|---|
+| V1 | `TESSERA_JIT_TARGET=x86-64[-v2\|-v3\|-v4]` makes `tessera-jit` compile for that level: one `TargetMachine` with that CPU drives both the LLVM optimizer and the code generator (it is passed to `ExecutionEngine::create`, not only to the optimizer), the vectorize lane's register tile follows the level, and a host that lacks a level's features refuses the compile naming them. Unset or `host` keeps `detectHost()`. `_jit_boundary.jit_target()` reports it; the compile cache keys on it; `TESSERA_JIT_OBJECT_DUMP` writes the generated object | **landed 2026-12-15** (evidence below) |
+| V2 | Route the `x86` target's families through the generated lane at a declared level, family by family with a differential against the C kernels (E2E-REAL-6, Decision #31) | open |
+| V3 | Paired v3-vs-v4 timing on Zen 5 per family, so the arbiter can pick between levels on measurement (Decision #28) | open |
+
+**V1 evidence (2026-12-15).** A vectorized f32 `matmul + add` run through
+`@jit(target="cpu")` at each level, with `TESSERA_JIT_OBJECT_DUMP` and
+`llvm-objdump -d`; every run is counted by the JIT's invocation counter and
+checked against numpy. Registers in the generated object, N = 256:
+
+| Host | `x86-64`, `-v2` | `-v3` | `-v4` | `host` |
+|---|---|---|---|---|
+| Tajasarus (Zen 5) | ran; no ymm/zmm | ran; 1197 ymm, 0 zmm | ran; 704 zmm | ran; 756 zmm |
+| Princess-Luna (Zen 5) | ran; no ymm/zmm | ran; 1197 ymm, 0 zmm | ran; 704 zmm | ran; 756 zmm |
+| Super-Bear (Zen 2) | ran; no ymm/zmm | ran; 1197 ymm, 0 zmm | **refused**: lacks avx512f, avx512bw, avx512cd, avx512dq, avx512vl | ran; same register counts as `-v3` |
+| Mac (M1 Max) | refused: needs an x86_64 host | same | same | ran (NEON) |
+
+`test_native_cpu_jit.py` + `test_jit_cache_env_key.py` with a library built
+from the PR head (10ced7a4d): Tajasarus 49 passed, Princess-Luna 49 passed
+(both include `test_v3_build_carries_no_avx512`, which also requires the v4
+build to show zmm so the check is not blind), Super-Bear 47 passed / 2 skipped
+(v4), Mac 40 passed / 9 skipped (x86-only checks). Timings from these runs are
+single-process best-of-7 and are not a performance claim; V3 owns paired
+measurement.
+
+**Software float conversions (Codex review, PR #1110).** No named level
+includes AVX512-BF16, and `x86-64` / `x86-64-v2` lack F16C, so the JIT's code
+calls `__truncsfbf2`, `__extendhfsf2` and `__truncsfhf2`, which the process
+does not reliably export. `tessera-jit` now resolves all three in-process
+(bit manipulation only). This also fixed Super-Bear's long-standing host-mode
+bf16 failure, which had the same cause. Checked on Tajasarus against the
+hardware for all 65536 halves and all 2^32 floats: both f16 conversions are
+bit-exact (NaNs compared as NaN). `__truncsfbf2` is bit-exact against
+`vcvtneps2bf16` except on f32 denormal inputs, which the instruction flushes
+to signed zero and the helper rounds (compiler-rt semantics). **So bf16
+results on denormal inputs differ between `host` mode on an AVX512-BF16 part
+and an explicit level** — the denormal-mode numerics key in the design notes
+above, measured; levels are tolerance-equal, not bit-equal.

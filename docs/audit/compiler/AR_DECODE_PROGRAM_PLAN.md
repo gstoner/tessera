@@ -343,6 +343,48 @@ Performance is out of scope until S4 passes. Timing rows follow the
 device-clock admission rules and must carry their route (Decision #12); no
 promotion is claimed by correctness slices.
 
+### 4e. S2 split (surveyed 2026-12-16 on main `6e783d514`)
+
+A code read of the sm_120 route shows that S2 needs six capabilities the
+compiler does not have yet, so it lands as four slices, each with its
+producer, consumer and device test (Decision #29). Today a sm_120
+`NativeTensorProgram` admits only `matmul`, `add`, `relu`, unweighted
+`rmsnorm`/`layer_norm` and `softmax` (`NativeTensorProgram.h:389-397`), every
+member must be `isMemoryEffectFree` (`:420`), the program returns one value
+(`:218`), and the frame ABI carries only compact rank-2 f32/f16/bf16 buffers
+(`NativeTensorProgramContract.h` `isPhysicalBuffer`).
+
+| Slice | Deliverable | Gap it closes |
+|---|---|---|
+| **S2a** | Paged KV write + read as members of one sm_120 frame (the effectful-member half of S1). | Effectful members; in-place (`readwrite`) operands; i32 and rank-1..4 buffers; per-stage status words checked by the frame; more than one program result. The read gets a device-checked table variant, because the existing sm_120 read trusts its table and relies on a host check in `runtime.py` that a frame does not run. |
+| **S2b** | Layer math members: weighted RMSNorm with IEEE `__nv_fsqrt_rn`, RoPE with a runtime position operand, elementwise multiply and SiLU (SwiGLU). | RMSNorm with `gamma` is refused on sm_120 (Apple-only, `PMPasses.cpp:2457`); no sm_120 RoPE lowering exists; the binary kernel is add-only and SiLU exists only as a standalone matmul epilogue. |
+| **S2c** | Single-query GQA attention over paged KV with a runtime length (`pos + 1`) as a member. | `flash_attn` needs contiguous K/V and static length; `tile.paged_attention_kernel` has no Graph op and no GQA. |
+| **S2d** | The layer: one Graph function, one retained frame, oracle parity against `reference_decode` layer 0, replay byte identity, the cache-sized-copy negative test. | Composition and acceptance. |
+
+**S2a design.**
+
+- **Admission is derived, not declared (Decision #30).** A `paged_kv_write`
+  member is admitted only when its `pages` operand is a program root whose
+  *only* use is that write, and the updated value is read only by later
+  members or returned. Then the write may update the root's storage in place
+  with no copy, and SSA def-use already orders every read after the write. A
+  second reader of the pre-write pages, or a write whose pages are not a root,
+  is refused. Each refusal has a negative lit fixture.
+- **Frame v4 (static).** Buffers carry a logical rank-1..4 shape and storage
+  `f32`/`f16`/`bf16`/`i32`; the C ABI keeps its compact rank-2 physical
+  descriptor (leading axes folded, which is the same row-major byte layout),
+  and the frame JSON records the logical shape so the fold is declared rather
+  than silent (Decision #32). Stages list ordered operands with an access mode
+  (`read`, `write`, `readwrite`, `status`), so a member's pointer order is its
+  kernel's parameter order. Buffer roles add `inout` (a root that a stage
+  updates in place and that the program also returns) and `status` (an i32
+  word the frame zeroes before submit and checks after completion; any nonzero
+  word refuses the call and copies nothing back).
+- **Acceptance.** Append-then-read across a page boundary in one frame matches
+  the S0 oracle bitwise; a bad position or table entry is refused with the
+  caller's pages untouched; replaying the package reproduces the same bytes;
+  lit fixtures pass on the assertions-ON box.
+
 ## 5. What this unlocks next (not in scope here)
 
 - **MoE and MLA models**: swap the dense MLP for the existing MoE transport and

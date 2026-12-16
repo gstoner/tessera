@@ -74,6 +74,187 @@ inline mlir::ArrayAttr bufferTypes(mlir::Operation *operation) {
   }
   return ArrayAttr::get(operation->getContext(),result);
 }
+// AR-DECODE-PROGRAM-1 S2a: a static sm_120 program whose members are effectful
+// paged-KV writes and the reads that depend on them (frame schema 4). In-place
+// storage is derived from SSA, never declared: a write may update a buffer in
+// place only when the pages value it consumes has no other use, so no reader
+// can observe the pre-write cache and def-use already orders every read of the
+// updated value after the write. Single-op entries keep their standalone route.
+inline bool isPagedMember(mlir::Operation *op) {
+  auto name = op->getName().getStringRef();
+  return name == "tessera.paged_kv_write" || name == "tessera.paged_kv_read";
+}
+inline mlir::LogicalResult outlineEffectful(mlir::ModuleOp module, mlir::func::FuncOp root,
+    llvm::ArrayRef<mlir::Operation *> operations, bool &selected) {
+  using namespace mlir;
+  auto reject = [&](const Twine &why) {
+    return root.emitError("PAGED_KV_PROGRAM_UNSUPPORTED: ") << why;
+  };
+  OpBuilder builder(module.getContext());
+  auto ret = dyn_cast<func::ReturnOp>(root.getBody().front().back());
+  if (!ret || ret.getNumOperands() < 1 || root.getNumArguments() < 1)
+    return reject("the program needs roots and at least one result");
+  llvm::DenseSet<Value> returned;
+  for (Value value : ret.getOperands())
+    if (!value.getDefiningOp() || !returned.insert(value).second)
+      return reject("each program result must be one distinct member result");
+  auto staticType = [](Type raw, bool integer) {
+    auto type = dyn_cast<RankedTensorType>(raw);
+    return type && type.hasStaticShape() && !type.getEncoding() &&
+           type.getRank() >= 1 && type.getRank() <= 4 &&
+           (integer ? type.getElementType().isInteger(32) : type.getElementType().isF32());
+  };
+  for (unsigned i = 0; i < root.getNumArguments(); ++i)
+    if (auto attrs = root.getArgAttrDict(i))
+      for (NamedAttribute attr : attrs) {
+        auto layout = dyn_cast<StringAttr>(attr.getValue());
+        if (attr.getName() != "tessera.layout" || !layout || layout.getValue() != "row_major")
+          return reject("program roots may carry only a row_major layout");
+      }
+  // A written pages value must come from a root (inout storage) or an earlier
+  // write in the same chain; the chain's final value must be a program result,
+  // so in-place storage is always a declared result rather than a hidden effect.
+  for (Operation *op : operations) {
+    bool write = op->getName().getStringRef() == "tessera.paged_kv_write";
+    if (op->getNumResults() != 1 || op->getNumRegions() || op->getNumOperands() != (write ? 4u : 2u))
+      return reject("a paged member has one result and its registered operands");
+    if (op->getResult(0).use_empty())
+      return reject("every member result must be read or returned");
+    Value pages = op->getOperand(0);
+    auto producer = pages.getDefiningOp();
+    if (producer && producer->getName().getStringRef() != "tessera.paged_kv_write")
+      return reject("pages must be a root or an updated pages value");
+    for (Value operand : op->getOperands().drop_front())
+      if (!isa<BlockArgument>(operand))
+        return reject("page tables, values and positions must be program roots");
+    if (!staticType(pages.getType(), false) || cast<RankedTensorType>(pages.getType()).getRank() != 4 ||
+        !staticType(op->getOperand(1).getType(), true))
+      return reject("pages are static f32[P,S,H,D] and the table is static i32[LP]");
+    if (write) {
+      if (!pages.hasOneUse())
+        return reject("an in-place write needs sole ownership of its pages: another member "
+                      "reads the pre-write value");
+      if (!staticType(op->getOperand(2).getType(), false) ||
+          !staticType(op->getOperand(3).getType(), true))
+        return reject("write values are static f32 and its position is static i32");
+      bool chained = llvm::any_of(op->getResult(0).getUsers(), [](Operation *user) {
+        return user->getName().getStringRef() == "tessera.paged_kv_write";
+      });
+      if (!chained && !returned.contains(op->getResult(0)))
+        return reject("the final updated pages of each written chain must be a program result");
+    }
+  }
+  // Frame buffers: roots, one i32 status word per member, one output per read.
+  SmallVector<Type> storage;
+  auto physical = [](Type raw) {
+    auto tensor = cast<RankedTensorType>(raw);
+    return MemRefType::get(tensor.getShape(), tensor.getElementType());
+  };
+  for (Value argument : root.getArguments()) {
+    if (!staticType(argument.getType(), false) && !staticType(argument.getType(), true))
+      return reject("program roots are static f32 or i32 tensors of rank one to four");
+    storage.push_back(physical(argument.getType()));
+  }
+  auto status = MemRefType::get({1}, builder.getI32Type());
+  for (Operation *op : operations) {
+    storage.push_back(status);
+    if (op->getName().getStringRef() == "tessera.paged_kv_read")
+      storage.push_back(physical(op->getResult(0).getType()));
+  }
+  if (failed(tessera::native_tensor_program::verifyEffectfulFrameCapacity(
+          root, storage, operations.size())))
+    return failure();
+  // Detached members first: the source is unchanged until every member exists.
+  SmallVector<OwningOpRef<ModuleOp>> members;
+  for (auto [index, op] : llvm::enumerate(operations)) {
+    bool write = op->getName().getStringRef() == "tessera.paged_kv_write";
+    auto child = ModuleOp::create(op->getLoc());
+    OwningOpRef<ModuleOp> owner(child);
+    child->setAttrs(module->getAttrs());
+    child->setAttr(SymbolTable::getSymbolAttrName(),
+        builder.getStringAttr(("tensor_stage_" + Twine(index)).str()));
+    child->setAttr("tessera.native.tensor_program_member", builder.getUnitAttr());
+    auto function = func::FuncOp::create(op->getLoc(), "source",
+        builder.getFunctionType(op->getOperandTypes(), op->getResultTypes()));
+    // The member contract names its bindings; positions are the semantic ABI.
+    function->setAttr("tessera.bindings", write
+        ? builder.getStrArrayAttr({"pages", "page_table", "values", "position"})
+        : builder.getStrArrayAttr({"pages", "page_table", "out"}));
+    child.push_back(function);
+    Block *block = function.addEntryBlock();
+    OpBuilder leaf(block, block->begin());
+    Operation *cloned = leaf.clone(*op);
+    cloned->setOperands(block->getArguments());
+    func::ReturnOp::create(leaf, op->getLoc(), cloned->getResults());
+    members.push_back(std::move(owner));
+  }
+  std::string source;
+  llvm::raw_string_ostream stream(source);
+  module.print(stream); stream.flush();
+  module->setAttr("tessera.native.tensor_program", builder.getI64IntegerAttr(4));
+  module->setAttr("tessera.native.tensor_program_source",
+      builder.getStringAttr(StringRef(source).trim()));
+  module->setAttr("tessera.native.tensor_program_source_sha256",
+      builder.getStringAttr(llvm::toHex(llvm::SHA256::hash(
+          llvm::arrayRefFromStringRef(StringRef(source).trim())), true)));
+  SmallVector<Type> inputs, results;
+  for (Value argument : root.getArguments()) inputs.push_back(physical(argument.getType()));
+  for (Value value : ret.getOperands()) results.push_back(physical(value.getType()));
+  auto host = func::FuncOp::create(root.getLoc(), root.getName(),
+      builder.getFunctionType(inputs, results));
+  host->setAttrs(root->getAttrs());
+  host.setType(builder.getFunctionType(inputs, results));
+  host->setAttr("tessera.native.tensor_program", builder.getI64IntegerAttr(4));
+  module.push_back(host);
+  Block *body = host.addEntryBlock();
+  OpBuilder hb(body, body->begin());
+  IRMapping buffers;
+  for (auto [old, arg] : llvm::zip(root.getArguments(), body->getArguments()))
+    buffers.map(old, arg);
+  SmallVector<Value> privateBuffers;
+  for (auto [index, op] : llvm::enumerate(operations)) {
+    bool write = op->getName().getStringRef() == "tessera.paged_kv_write";
+    Value word = memref::AllocOp::create(hb, op->getLoc(), status);
+    privateBuffers.push_back(word);
+    SmallVector<Value> operands;
+    SmallVector<StringRef> access;
+    for (auto [position, input] : llvm::enumerate(op->getOperands())) {
+      operands.push_back(buffers.lookup(input));
+      access.push_back(write && position == 0 ? "readwrite" : "read");
+    }
+    if (write) {
+      // The updated pages are the same storage: in place, derived above.
+      buffers.map(op->getResult(0), operands.front());
+    } else {
+      Value out = memref::AllocOp::create(hb, op->getLoc(), physical(op->getResult(0).getType()));
+      if (!returned.contains(op->getResult(0))) privateBuffers.push_back(out);
+      operands.push_back(out);
+      access.push_back("write");
+      buffers.map(op->getResult(0), out);
+    }
+    operands.push_back(word);
+    access.push_back("status");
+    OperationState invoke(op->getLoc(), "tile.program_invoke");
+    invoke.addOperands(operands);
+    invoke.addAttribute("callee", SymbolRefAttr::get(module.getContext(),
+        members[index]->getSymName().value(),
+        {FlatSymbolRefAttr::get(module.getContext(), "source")}));
+    invoke.addAttribute("input_count", hb.getI64IntegerAttr(op->getNumOperands()));
+    invoke.addAttribute("operand_access", hb.getStrArrayAttr(access));
+    invoke.addAttribute("source_attributes", hb.getDictionaryAttr(op->getAttrs()));
+    hb.create(invoke);
+    module.push_back(members[index].release());
+  }
+  for (Value buffer : privateBuffers)
+    memref::DeallocOp::create(hb, root.getLoc(), buffer);
+  SmallVector<Value> outputs;
+  for (Value value : ret.getOperands()) outputs.push_back(buffers.lookup(value));
+  func::ReturnOp::create(hb, root.getLoc(), outputs);
+  root.erase();
+  selected = true;
+  return success();
+}
+
 inline mlir::LogicalResult outline(mlir::ModuleOp module, bool &selected,
                                    int64_t projectedRowBound = 0,
     const tessera::native_tensor_program::TensorShapeProfile *shapeProfile = nullptr) {
@@ -83,6 +264,19 @@ inline mlir::LogicalResult outline(mlir::ModuleOp module, bool &selected,
       module->hasAttr("tessera.native.tensor_program_member"))
     return success();
   auto programKind = tessera::native_tensor_program::programTarget(module);
+  // S2a: a paged-KV program is claimed only on sm_120 and only when every
+  // member is a paged op; a single paged op keeps its standalone route, and a
+  // mix with other families keeps the standalone refusal.
+  if (programKind == tessera::native_tensor_program::ProgramTarget::SM120 && !projectedRowBound &&
+      !shapeProfile) {
+    SmallVector<func::FuncOp> entries(module.getOps<func::FuncOp>());
+    if (entries.size() == 1 && entries[0].getBody().hasOneBlock()) {
+      SmallVector<Operation *> ops;
+      for (auto &op : entries[0].getBody().front().without_terminator()) ops.push_back(&op);
+      if (ops.size() >= 2 && llvm::all_of(ops, isPagedMember))
+        return outlineEffectful(module, entries[0], ops, selected);
+    }
+  }
   // APPLE-NTBI-2: an apple7 program is admitted only on an explicit request
   // until its member packages and Metal frame owner exist end to end; without
   // one, Apple programs keep their existing (fused or per-op) lanes.
@@ -652,12 +846,102 @@ inline mlir::LogicalResult outline(mlir::ModuleOp module, bool &selected,
   selected = true;
   return success();
 }
+// Schema-4 transport: logical shapes, roles (input/inout/private/output/status)
+// and per-stage ordered operands with their access modes, all read from the
+// verified host memory SSA.
+inline mlir::LogicalResult exportEffectfulFrame(mlir::ModuleOp module) {
+  using namespace mlir;
+  SmallVector<func::FuncOp> hosts(module.getOps<func::FuncOp>());
+  if (hosts.size() != 1 || !hosts.front().getBody().hasOneBlock())
+    return module.emitError("native tensor frame needs one defined single-block host program");
+  auto host = hosts.front();
+  auto ret = dyn_cast<func::ReturnOp>(host.getBody().front().back());
+  if (!ret) return host.emitError("native tensor frame needs its returned buffers");
+  size_t stageCount = 0;
+  for (Operation &operation : host.getBody().front())
+    if (tessera::native_tensor_program::isInvocation(&operation)) {
+      if (failed(tessera::native_tensor_program::verifyEffectfulInvocation(&operation)))
+        return failure();
+      ++stageCount;
+    }
+  if (!stageCount) return host.emitError("native tensor frame needs at least one verified native invocation");
+  llvm::DenseSet<Value> updated, status, returned(ret.getOperands().begin(), ret.getOperands().end());
+  for (Operation &operation : host.getBody().front())
+    if (tessera::native_tensor_program::isInvocation(&operation))
+      for (auto [mode, buffer] : llvm::zip(operation.getAttrOfType<ArrayAttr>("operand_access"),
+                                           operation.getOperands())) {
+        StringRef name = cast<StringAttr>(mode).getValue();
+        if (name == "readwrite") updated.insert(buffer);
+        if (name == "status") status.insert(buffer);
+      }
+  llvm::DenseMap<Value, int64_t> ids;
+  llvm::json::Array buffers, roots, outputs, stages;
+  auto addBuffer = [&](Value value, StringRef role) {
+    int64_t id = buffers.size();
+    ids[value] = id;
+    auto type = cast<MemRefType>(value.getType());
+    llvm::json::Array shape;
+    for (int64_t dim : type.getShape()) shape.push_back(dim);
+    buffers.push_back(llvm::json::Object{
+      {"id", id}, {"role", role.str()}, {"shape", std::move(shape)},
+      {"storage", type.getElementType().isF32() ? "f32" : "i32"},
+      {"bytes", type.getNumElements() * 4}});
+  };
+  for (Value argument : host.getArguments()) {
+    if (updated.contains(argument) && !returned.contains(argument))
+      return host.emitError("an in-place root must be a program result");
+    addBuffer(argument, updated.contains(argument) ? "inout" : "input");
+    roots.push_back(ids[argument]);
+  }
+  for (Operation &operation : host.getBody().front()) {
+    if (auto allocation = dyn_cast<memref::AllocOp>(operation))
+      addBuffer(allocation, status.contains(allocation) ? "status" :
+                returned.contains(allocation) ? "output" : "private");
+    if (!tessera::native_tensor_program::isInvocation(&operation)) continue;
+    auto symbol = operation.getAttrOfType<SymbolRefAttr>("callee");
+    auto scalarAttr = operation.getAttrOfType<DenseI64ArrayAttr>("scalars");
+    auto geometryAttr = operation.getAttrOfType<DenseI64ArrayAttr>("geometry");
+    if (!scalarAttr || !geometryAttr || scalarAttr.size() > 8 ||
+        !tessera::native_tensor_program::isLaunchGeometry(geometryAttr.asArrayRef()))
+      return operation.emitOpError("effectful member lost its selected launch contract");
+    llvm::json::Array operands, scalars, geometry;
+    for (auto [mode, buffer] : llvm::zip(operation.getAttrOfType<ArrayAttr>("operand_access"),
+                                         operation.getOperands()))
+      operands.push_back(llvm::json::Object{{"buffer", ids.lookup(buffer)},
+                                            {"access", cast<StringAttr>(mode).getValue().str()}});
+    for (int64_t value : scalarAttr.asArrayRef()) {
+      if (value < 0) return operation.emitOpError("effectful member scalars are non-negative i64");
+      scalars.push_back(value);
+    }
+    for (int64_t value : geometryAttr.asArrayRef()) geometry.push_back(value);
+    stages.push_back(llvm::json::Object{
+      {"member", symbol.getRootReference().getValue().str()},
+      {"entry", symbol.getNestedReferences().back().getValue().str()},
+      {"operands", std::move(operands)}, {"scalars", std::move(scalars)},
+      {"geometry", std::move(geometry)}});
+  }
+  for (Value value : ret.getOperands()) outputs.push_back(ids.lookup(value));
+  llvm::json::Object frame{
+    {"schema", "tessera.native.tensor_program_frame.v4"},
+    {"target", "nvidia_sm120"}, {"architecture", "sm_120"},
+    {"function", host.getName().str()}, {"buffers", std::move(buffers)},
+    {"roots", std::move(roots)}, {"stages", std::move(stages)},
+    {"outputs", std::move(outputs)}};
+  std::string text;
+  llvm::raw_string_ostream stream(text);
+  stream << llvm::json::Value(std::move(frame)); stream.flush();
+  module->setAttr("tessera.native.tensor_program_frame_json",
+      StringAttr::get(module.getContext(), llvm::encodeBase64(text)));
+  return success();
+}
 // Read-only transport projected from actual typed memory SSA.
 inline mlir::LogicalResult exportFrame(mlir::ModuleOp module) {
   const bool apple = tessera::native_tensor_program::programTarget(module) ==
       tessera::native_tensor_program::ProgramTarget::Apple7;
   using namespace mlir;
   auto schema = module->getAttrOfType<IntegerAttr>("tessera.native.tensor_program");
+  if (schema && schema.getType().isInteger(64) && schema.getInt() == 4)
+    return exportEffectfulFrame(module);
   if (!schema || !schema.getType().isInteger(64) ||
       (schema.getInt() != 1 && schema.getInt() != 2 && schema.getInt() != 3))
     return module.emitError("native tensor frame requires module schema 1, 2 or 3");

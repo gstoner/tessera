@@ -16,7 +16,8 @@ import re
 from .graph_ir import GraphIRModule
 from .nvidia_native import _compile_tile_ir
 from .native_tensor_shape import NativeShapeCompanion, build_shape_companion
-from .prepared_native_tensor_frame import PreparedNativeTensorFrame, validate_frame
+from .prepared_native_tensor_frame import (PreparedEffectfulFrame, PreparedNativeTensorFrame,
+                                            validate_frame)
 from .rocm_native import _tool_digest
 from .scheduled_matmul import find_tessera_opt, run_tessera_opt
 
@@ -124,7 +125,10 @@ class NativeTensorProgram:
 
     def prepare(self, *, provider=None):
         """Bind verified bytes to a retained native owner; no compiler invocation."""
-        return PreparedNativeTensorFrame(self.frame, self.images, provider=provider,
+        frame = self.frame
+        if frame["schema"] == "tessera.native.tensor_program_frame.v4":
+            return PreparedEffectfulFrame(frame, self.images, provider=provider)
+        return PreparedNativeTensorFrame(frame, self.images, provider=provider,
                                          shape_companion=self.shape_companion)
 
 

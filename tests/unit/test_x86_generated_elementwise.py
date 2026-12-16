@@ -748,3 +748,52 @@ def test_generated_approximation_imports_no_libm(level: str, op_name: str, tmp_p
                                    text=True, check=True).stdout.split()) - {"U", "w"}
     allowed = {_TRIG_LIBM[op_name]} if op_name in _TRIG_LIBM else set()
     assert undefined <= allowed, (level, op_name, sorted(undefined))
+
+
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("op_name", ["tessera.sin", "tessera.cos", "tessera.tan"])
+def test_generated_trig_returns_nan_for_nan_and_inf(level: str, op_name: str) -> None:
+    """NaN and inf lanes take the libm path (a NaN or huge quadrant index
+    would be poison in the reduction), in the vector body and the tail."""
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    if not x86_native.host_supports_architecture(level):
+        pytest.skip(x86_native.unavailable_reason_for_architecture(level) or level)
+    for n in (1, 3, 37):
+        x = np.linspace(-3.0, 3.0, n).astype(np.float32)
+        x[:: max(1, n // 5)] = np.nan
+        x[-1] = np.inf
+        if n > 2:
+            x[1] = -np.inf
+        package = x86_native.package_elementwise(_approx_module(op_name, n),
+                                                 pipeline_name=PIPELINE, level=level)
+        got = _launch(package, [x])
+        ref = {"tessera.sin": np.sin, "tessera.cos": np.cos, "tessera.tan": np.tan}[op_name]
+        with np.errstate(invalid="ignore"):
+            want = ref(x.astype(np.float64)).astype(np.float32)
+        assert np.array_equal(np.isnan(got), np.isnan(want)), (level, n, x, got)
+        finite = ~np.isnan(want)
+        np.testing.assert_allclose(got[finite], want[finite], rtol=BUDGET, atol=BUDGET)
+
+
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("op_name", ["tessera.sinh", "tessera.cosh"])
+def test_generated_hyperbolic_does_not_overflow_early(level: str, op_name: str) -> None:
+    """Between log(FLT_MAX) ~ 88.72 and log(2 FLT_MAX) ~ 89.42, sinh and cosh
+    fit in f32 while e^x does not; past that they are inf."""
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    if not x86_native.host_supports_architecture(level):
+        pytest.skip(x86_native.unavailable_reason_for_architecture(level) or level)
+    inside = np.linspace(80.0, 89.4, 40)
+    x = np.concatenate([inside, -inside, [89.5, -89.5, 120.0, np.nan]]).astype(np.float32)
+    for n in (x.size, 1):
+        values = x[:n] if n > 1 else x[30:31]  # a single element runs the scalar tail
+        package = x86_native.package_elementwise(_approx_module(op_name, values.size),
+                                                 pipeline_name=PIPELINE, level=level)
+        got = _launch(package, [values])
+        ref = np.sinh if op_name == "tessera.sinh" else np.cosh
+        with np.errstate(over="ignore", invalid="ignore"):
+            want = ref(values.astype(np.float64)).astype(np.float32)
+        np.testing.assert_allclose(got, want, rtol=BUDGET, atol=BUDGET, equal_nan=True,
+                                   err_msg=f"{level} n={values.size}")

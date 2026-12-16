@@ -215,7 +215,8 @@ Value toByte(OpBuilder &b, Location loc, Value predicate) {
 }
 
 /// `approx` (the polynomial result for x) with the lanes where |x| exceeds
-/// kTrigReduceLimit recomputed by libm `libm`, as the C kernel does. The libm
+/// kTrigReduceLimit, or is NaN, recomputed by libm `libm`, as the C kernel
+/// does for the large ones. The libm
 /// call sits behind a branch taken only when some lane is out of range, so
 /// the common case stays vector code.
 Value trigWithLibmFallback(OpBuilder &b, Location loc, Value x, Value approx,
@@ -230,9 +231,10 @@ Value trigWithLibmFallback(OpBuilder &b, Location loc, Value x, Value approx,
     decl->setAttr(kLibmAttr, b.getUnitAttr());
   }
   Type type = x.getType();
-  // Ordered: NaN is not out of range and takes the polynomial path.
+  // Unordered: NaN lanes take libm too (and come out NaN); the polynomial
+  // path reduced 0 in their place.
   Value big = b.create<arith::CmpFOp>(
-      loc, arith::CmpFPredicate::OGT, b.create<math::AbsFOp>(loc, x),
+      loc, arith::CmpFPredicate::UGT, b.create<math::AbsFOp>(loc, x),
       floatConstant(b, loc, type, kTrigReduceLimit));
   auto vec = dyn_cast<VectorType>(type);
   Value anyBig = vec ? b.create<vector::ReductionOp>(loc, vector::CombiningKind::OR, big)
@@ -269,6 +271,12 @@ Value trigWithLibmFallback(OpBuilder &b, Location loc, Value x, Value approx,
 /// select. MLIR's own sin/cos reduction loses ~4e-4 by |x| ~ 8e3.
 std::pair<Value, Value> reducedSinCos(OpBuilder &b, Location loc, Value x) {
   Type type = x.getType();
+  // Reduce 0 in place of a lane the libm path answers (|x| > limit, inf,
+  // NaN): converting a NaN or huge k to i32 below would be poison.
+  Value inRange = b.create<arith::CmpFOp>(
+      loc, arith::CmpFPredicate::OLE, b.create<math::AbsFOp>(loc, x),
+      floatConstant(b, loc, type, kTrigReduceLimit));
+  x = b.create<arith::SelectOp>(loc, inRange, x, floatConstant(b, loc, type, 0.0));
   Value k = b.create<math::RoundEvenOp>(
       loc, b.create<arith::MulFOp>(loc, x, floatConstant(b, loc, type, 0.6366197723675814)));
   Value r = x;
@@ -449,17 +457,32 @@ Value emitOp(OpBuilder &b, Location loc, const Family &family, StringRef kind,
       return trigWithLibmFallback(b, loc, x, approx,
                                   kind == "sin" ? "sinf" : kind == "cos" ? "cosf" : "tanf");
     }
-    if (kind == "sinh")
-      // expm1 keeps small |x| accurate: 0.5 (expm1(x) - expm1(-x)).
-      return b.create<arith::MulFOp>(
-          loc, half,
-          b.create<arith::SubFOp>(loc, b.create<math::ExpM1Op>(loc, x),
-                                  b.create<math::ExpM1Op>(loc, neg(x))));
-    if (kind == "cosh")
-      return b.create<arith::MulFOp>(
-          loc, half,
-          b.create<arith::AddFOp>(loc, b.create<math::ExpOp>(loc, x),
-                                  b.create<math::ExpOp>(loc, neg(x))));
+    if (kind == "sinh" || kind == "cosh") {
+      // Small |x|: expm1 keeps sinh accurate near 0, 0.5 (expm1(x) -
+      // expm1(-x)); cosh is 0.5 (e^x + e^-x). Large |x|: e^|x| overflows
+      // before the halving while sinh/cosh still fit (up to |x| ~ 89.4), so
+      // use (0.5 e^(|x|/2)) e^(|x|/2); e^-|x| is below f32 resolution there.
+      Value small;
+      if (kind == "sinh")
+        small = b.create<arith::MulFOp>(
+            loc, half,
+            b.create<arith::SubFOp>(loc, b.create<math::ExpM1Op>(loc, x),
+                                    b.create<math::ExpM1Op>(loc, neg(x))));
+      else
+        small = b.create<arith::MulFOp>(
+            loc, half,
+            b.create<arith::AddFOp>(loc, b.create<math::ExpOp>(loc, x),
+                                    b.create<math::ExpOp>(loc, neg(x))));
+      Value ax = b.create<math::AbsFOp>(loc, x);
+      Value h = b.create<math::ExpOp>(loc, b.create<arith::MulFOp>(loc, ax, half));
+      Value large = b.create<arith::MulFOp>(loc, b.create<arith::MulFOp>(loc, half, h), h);
+      if (kind == "sinh")
+        large = b.create<math::CopySignOp>(loc, large, x);
+      // Ordered: NaN keeps the small-path result (NaN).
+      Value isLarge = b.create<arith::CmpFOp>(loc, arith::CmpFPredicate::OGT, ax,
+                                              floatConstant(b, loc, type, 80.0));
+      return b.create<arith::SelectOp>(loc, isLarge, large, small);
+    }
     if (kind == "asin") return b.create<math::AsinOp>(loc, x);
     if (kind == "acos") return b.create<math::AcosOp>(loc, x);
     if (kind == "atan") return b.create<math::AtanOp>(loc, x);

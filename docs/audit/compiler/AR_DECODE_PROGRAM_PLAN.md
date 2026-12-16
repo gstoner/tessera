@@ -388,6 +388,60 @@ member must be `isMemoryEffectFree` (`:420`), the program returns one value
   caller's pages untouched; replaying the package reproduces the same bytes;
   lit fixtures pass on the assertions-ON box.
 
+### 4f. S2a — paged KV write + read as one sm_120 native program (2026-12-16)
+
+S2a is the first native tensor program whose members have effects.
+
+- **Outlining.** `NativeTensorProgram.h::outline` sends an sm_120 function
+  made only of two or more `paged_kv_write`/`paged_kv_read` ops to
+  `outlineEffectful`. The admission rules are the ones in §4e. It emits one
+  member module per op and a host function of `tile.program_invoke`s. Each
+  invoke lists its operands in kernel order with `operand_access`. The write
+  takes `[pages(readwrite), table, values, position, status]`; the read takes
+  `[pages, table, out(write), status]`. Pages are updated in place. The only
+  cache-sized buffer is the root, so no copy exists (risk §6).
+- **Verification.** `NativeTensorProgramContract.h::verifyEffectfulInvocation`
+  re-derives the dataflow from the host body on its own. A read must use a
+  root or an earlier write. A readwrite must name a root argument. A write
+  must target a fresh alloc. Each member ends with exactly one fresh i32[1]
+  status word.
+- **Checked read.** The direct sm_120 read trusts its page table; runtime.py
+  checks the table on the host first. Inside a frame no host step runs, so a
+  member read lowers to `route = "checked"`
+  (`tessera_tile_paged_kv_read_f32_checked`). That kernel sign-extends each
+  table entry and compares it unsigned against `P`. An entry out of range
+  skips the element and sets the status word.
+- **Frame v4.** `exportEffectfulFrame` writes the frame schema, and
+  `tessera_nvidia_native_frame_{prepare,invoke}_v4` run it. The runtime
+  re-checks the roles, the per-operand access, the trailing status words and
+  that every buffer is used. It uploads the roots, zeroes the status words,
+  submits, and reads back. Any nonzero word refuses the call (rc 6), and no
+  output is copied. Python: `PreparedEffectfulFrame`, `NativeMemberRefused`.
+  This is a host-copy ABI; resident binding belongs to S3.
+- **Evidence.**
+  - RTX 5070 (The-Super-Bear): `tests/device/nvidia/test_paged_kv_program.py`
+    passes 13/13, bitwise (uint32) against the S0 oracle's layer-0 paged keys.
+    - Appends at positions 0, 15 (across a page boundary), 16 and 20, through a
+      permuted table, each followed in the same frame by a read of every live
+      token.
+    - Replay byte identity of target IR, members and images.
+    - Refusal of positions 64, −1 and 2^31−1, and of table entries −1, P and
+      −2^31, with the caller's outputs untouched.
+    - The single-cache-buffer check.
+  - `tests/unit/test_paged_kv_program_frame.py` passes 11/11 on the Mac and
+    on The-Super-Bear.
+  - Tajasarus (assertions-ON LLVM 23.1.1): `tests/tessera-ir` passes 606/606,
+    and `check-tessera-nvidia` passes 78/78, including
+    `sm120_paged_kv_read_checked_kernel.mlir`.
+  - Mac `tests/unit`, Apple dylib rebuilt: 33105 passed and 4 failed. One
+    failure was this branch's own missing diagnostic registration, since fixed.
+    Two passed once the full tree was built. The fourth,
+    `test_strict_retune_ledger_admits_on_its_exact_live_apple_host`, is the
+    sealed Apple ledger seeing a newer SDK on this host (sealed 27.2, live
+    27.3). S2a changes no Apple code.
+- **Not closed here.** Paged and pure members in one program (S2d), f16/bf16
+  pages, and no `@jit` route builds this program yet.
+
 ## 5. What this unlocks next (not in scope here)
 
 - **MoE and MLA models**: swap the dense MLP for the existing MoE transport and

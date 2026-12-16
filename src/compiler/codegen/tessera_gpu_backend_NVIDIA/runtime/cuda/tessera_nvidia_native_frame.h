@@ -63,5 +63,36 @@ int tessera_nvidia_native_frame_profile_v1(uint64_t handle, int repeats, int cap
 // frame generation, required bytes. No private device addresses are exported.
 int tessera_nvidia_native_frame_stats_v1(uint64_t handle, uint64_t *values, size_t count);
 int tessera_nvidia_native_frame_close_v1(uint64_t handle);
+// AR-DECODE-PROGRAM-1 S2a: static effectful frame (schema 4). Each step lists
+// ordered operands with an access code (0=read, 1=write, 2=readwrite,
+// 3=status), so pointer order is the kernel's parameter order, followed by
+// scalar_count non-negative i64 scalars. Buffer roles: 0=input, 1=private,
+// 2=output, 3=inout (a root updated in place and returned), 4=status (an
+// i32[1] word the frame zeroes before submit and checks after completion).
+// Buffer dtype 1=f32 or 4=i32; descriptors fold leading logical axes into the
+// compact rank-two physical view. output_ids lists the returned buffers in
+// program-result order (inout roots included).
+struct TesseraNvidiaNativeFrameStepV4 {
+  const void *image;
+  size_t image_bytes;
+  const char *entry;
+  uint32_t operand_count, scalar_count;
+  uint32_t buffers[12];
+  uint8_t access[12];
+  int64_t scalars[8];
+  uint32_t grid[3], block[3];
+};
+int tessera_nvidia_native_frame_prepare_v4(
+    const TesseraNvidiaMatmulHostView *buffers, const uint8_t *roles, size_t count,
+    const TesseraNvidiaNativeFrameStepV4 *steps, size_t stage_count,
+    const uint32_t *output_ids, size_t output_count, uint64_t *handle);
+// Host-copy invocation. Roots (inputs and inout, in id order) are uploaded;
+// outputs are distinct host buffers that must not alias any root. Returns 6
+// and copies nothing back when any member's status word is nonzero; status
+// receives one word per status buffer (id order) when non-null.
+int tessera_nvidia_native_frame_invoke_v4(uint64_t handle,
+    const TesseraNvidiaMatmulHostView *roots, size_t root_count,
+    const TesseraNvidiaMatmulHostView *outputs, size_t output_count,
+    int32_t *status, size_t status_count);
 // Errors use tessera_nvidia_matmul_last_error() from the same provider.
 }

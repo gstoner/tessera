@@ -821,7 +821,10 @@ REGISTERED_PASSES: tuple[PassMetadata, ...] = (
                           "SPECTRAL_JVP_SCHEDULE_REFUSED",
                           # APPLE-NTBI-2: a requested apple7 native tensor
                           # program outside the owner's profile.
-                          "APPLE_TENSOR_PROGRAM_UNSUPPORTED"),
+                          "APPLE_TENSOR_PROGRAM_UNSUPPORTED",
+                          # AR-DECODE-PROGRAM-1 S2a: a paged KV write/read
+                          # chain the effectful native program refuses.
+                          "PAGED_KV_PROGRAM_UNSUPPORTED"),
     ),
     PassMetadata(
         name="tessera-ir-contracts",

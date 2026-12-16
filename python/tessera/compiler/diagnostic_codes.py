@@ -3222,6 +3222,26 @@ REGISTERED_CODES: tuple[DiagnosticCode, ...] = (
         sprint="Portable Tile fragment ABI",
     ),
     DiagnosticCode(
+        code="PAGED_KV_PROGRAM_UNSUPPORTED",
+        pass_origin="GraphToSchedulePass",
+        severity="error",
+        summary=(
+            "An sm_120 function made only of tessera.paged_kv_write / "
+            "tessera.paged_kv_read ops cannot be outlined as one effectful "
+            "native program: a write's pages are not solely owned (another "
+            "member reads the pre-write value), an updated chain is not "
+            "returned, a member result is unused, or a page table, values or "
+            "position operand is not a program root."
+        ),
+        fix_hint=(
+            "Return the final updated pages, read only the updated value, and "
+            "pass tables, values and positions as function arguments; a stale "
+            "read of the pre-write pages needs an explicit copy."
+        ),
+        spec="docs/audit/compiler/AR_DECODE_PROGRAM_PLAN.md",
+        sprint="AR-DECODE-PROGRAM-1 S2a",
+    ),
+    DiagnosticCode(
         code="APPLE_TENSOR_PROGRAM_UNSUPPORTED",
         pass_origin="GraphToSchedulePass",
         severity="error",

@@ -4170,19 +4170,26 @@ static LogicalResult materializeSm120PagedKVReadKernel(
   auto storage = op->getAttrOfType<StringAttr>("storage");
   auto tableStorage = op->getAttrOfType<StringAttr>("table_storage");
   auto route = op->getAttrOfType<StringAttr>("route");
-  if (in.size() != 10 || !storage || storage.getValue() != "f32" ||
+  // AR-DECODE-PROGRAM-1 S2a: route=checked is the native-program member. It
+  // takes an i32 status pointer after the output, and because no host step
+  // validates the table inside a frame it bounds every physical page here: a
+  // negative or out-of-range entry skips the element and sets status[0] = 1.
+  const bool checked = route && route.getValue() == "checked";
+  if (in.size() != (checked ? 11u : 10u) || !storage || storage.getValue() != "f32" ||
       !tableStorage || tableStorage.getValue() != "i32" || !route ||
-      route.getValue() != "direct") {
+      (route.getValue() != "direct" && !checked)) {
     op->emitError("sm_120 paged_kv_read_kernel requires f32 pages, i32 table, "
-                  "route=direct, and the canonical ten-operand ABI");
+                  "route=direct (ten operands) or route=checked (eleven operands)");
     return failure();
   }
   Location loc = op->getLoc();
   Type i32 = builder.getI32Type();
   Type i64 = builder.getI64Type();
   auto f32 = builder.getF32Type();
-  Value pageSize = in[5], heads = in[6], dim = in[7];
-  Value start = in[8], tokens = in[9];
+  const unsigned base = checked ? 4 : 3;
+  Value physicalPages = in[base];
+  Value pageSize = in[base + 2], heads = in[base + 3], dim = in[base + 4];
+  Value start = in[base + 5], tokens = in[base + 6];
   Value block = arith::ExtUIOp::create(
       builder, loc, i64, NVVM::BlockIdXOp::create(builder, loc, i32));
   Value thread = arith::ExtUIOp::create(
@@ -4204,20 +4211,37 @@ static LogicalResult materializeSm120PagedKVReadKernel(
     Value tablePtr = LLVM::GEPOp::create(builder, loc, in[1].getType(), i32,
                                          in[1], ValueRange{logicalPage});
     Value physical32 = LLVM::LoadOp::create(builder, loc, i32, tablePtr, 4);
-    Value physical = arith::ExtUIOp::create(builder, loc, i64, physical32);
-    Value pageIndex = addI64(builder, loc,
-        mulI64(builder, loc,
-            addI64(builder, loc,
-                mulI64(builder, loc,
-                    addI64(builder, loc, mulI64(builder, loc, physical, pageSize), pageOffset),
-                    heads), h),
-            dim), d);
-    Value pagePtr = LLVM::GEPOp::create(builder, loc, in[0].getType(), f32,
-                                        in[0], ValueRange{pageIndex});
-    Value value = LLVM::LoadOp::create(builder, loc, f32, pagePtr, 4);
-    Value outPtr = LLVM::GEPOp::create(builder, loc, in[2].getType(), f32,
-                                       in[2], ValueRange{z});
-    LLVM::StoreOp::create(builder, loc, value, outPtr, 4);
+    // Sign-extend on the checked route so a negative entry fails the unsigned
+    // bound; the direct route keeps its host-checked zero extension.
+    Value physical = checked ? arith::ExtSIOp::create(builder, loc, i64, physical32).getResult()
+                             : arith::ExtUIOp::create(builder, loc, i64, physical32).getResult();
+    auto gather = [&]() {
+      Value pageIndex = addI64(builder, loc,
+          mulI64(builder, loc,
+              addI64(builder, loc,
+                  mulI64(builder, loc,
+                      addI64(builder, loc, mulI64(builder, loc, physical, pageSize), pageOffset),
+                      heads), h),
+              dim), d);
+      Value pagePtr = LLVM::GEPOp::create(builder, loc, in[0].getType(), f32,
+                                          in[0], ValueRange{pageIndex});
+      Value value = LLVM::LoadOp::create(builder, loc, f32, pagePtr, 4);
+      Value outPtr = LLVM::GEPOp::create(builder, loc, in[2].getType(), f32,
+                                         in[2], ValueRange{z});
+      LLVM::StoreOp::create(builder, loc, value, outPtr, 4);
+    };
+    if (!checked) {
+      gather();
+    } else {
+      Value one = arith::ConstantIntOp::create(builder, loc, 1, 32);
+      auto mapped = scf::IfOp::create(builder, loc,
+          lessI64(builder, loc, physical, physicalPages), true);
+      OpBuilder::InsertionGuard leaf(builder);
+      builder.setInsertionPointToStart(mapped.thenBlock());
+      gather();
+      builder.setInsertionPointToStart(mapped.elseBlock());
+      LLVM::StoreOp::create(builder, loc, one, in[3], 4);
+    }
   }
   builder.setInsertionPointAfter(guarded);
   op->erase();

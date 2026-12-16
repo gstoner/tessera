@@ -67,9 +67,9 @@ The richer `tessera-nvidia-pipeline` (canonicalize, SwiGLU fusion, async copy) i
 
 | Level | Need | State on the sm_120 route | Slice |
 |---|---|---|---|
-| Graph | Effectful ops inside a native program | **Refused.** `NativeTensorProgram.h:357` admits only `isMemoryEffectFree` ops. | S1/S2 |
+| Graph | Effectful ops inside a native program | **Partly closed (S2a, §4f):** on sm_120 a program made only of `paged_kv_write`/`paged_kv_read` members outlines through `outlineEffectful`; any other effectful op is still refused (`isMemoryEffectFree`), and mixing paged and pure members is S2d. | S1/S2 |
 | Graph | KV append with position and page table | **Missing.** `tessera.kv_cache.append` takes `(cache, k, v)` only, returns a new handle (`TesseraOps.td:2996`), and has no lowering. | S1 |
-| Graph | Order the append before the dependent read | `GraphDataflowAnalysis` (`GraphDataflow.h:57-63`) exists but has no consumer on this route. | S2 |
+| Graph | Order the append before the dependent read | **Closed for S2a by SSA def-use** in `outlineEffectful` (a read consumes the write's result; sole-use of the pre-write pages is required). `GraphDataflowAnalysis` (`GraphDataflow.h:57-63`) still has no consumer on this route; S2d should query it once pure and effectful members mix. | S2 |
 | Graph | Canonicalize/CSE/DCE before Schedule | Not in the route; runs only in projection checks. | S3 |
 | Graph | SwiGLU and epilogues inside a program | Matmul epilogues are standalone-only (`NativeTensorProgram.h:343`); `SwigluFusionPass` is not on the route. | S2 |
 | Graph | Effect pass naming | `pass_metadata.py:725` and `pipeline_registry.py:138` name `tessera-effect-annotate`; the C++ pass registers `tessera-effect-annotation`. **Defect.** | S0 follow-up |
@@ -161,7 +161,7 @@ every other target needs its own proof.
 |---|---|---|---|
 | **S0** (landed, §4a) | Oracle and fixture. Freeze a tiny dense config (2 layers, d=64, GQA 4/2 heads, vocab 256, page 16) and a seeded weight set; declare `moe_transformer_runtime` greedy decode the #31(a) oracle; write the Graph-level `decode_step` contract and envelope. | host-free | Oracle reproduces cached ≡ recompute on the fixture; contract doc names every semantic attribute; negative fixtures for missing dtype/policy/EOS. |
 | **S1** (S1a §4b, S1b §4c, S1c §4d landed) | Three missing ops on sm_120 through Graph→Schedule→Tile→Target: row **argmax** (first-occurrence tie-break, i32 index), **embedding gather**, **kv_cache.append** into paged storage (in-place, DPS). | device (sm_120) | Bitwise equality with the oracle per op; append+read round-trip across a page boundary; lit fixtures for each lowering; execution-matrix rows. |
-| **S2** | **One decoder layer** at M=1 as a native tensor program: RMSNorm, QKV matmul, RoPE, append, paged attention read, O-proj, residual, MLP — one Graph function, one retained frame. | device (sm_120) | Per-layer output and updated KV pages match the oracle (f32 bitwise or declared f16/bf16 tolerance with fp32 accumulation); zero host contact inside the layer; replay byte-identity of the package. |
+| **S2** (S2a §4f landed; split §4e) | **One decoder layer** at M=1 as a native tensor program: RMSNorm, QKV matmul, RoPE, append, paged attention read, O-proj, residual, MLP — one Graph function, one retained frame. | device (sm_120) | Per-layer output and updated KV pages match the oracle (f32 bitwise or declared f16/bf16 tolerance with fp32 accumulation); zero host contact inside the layer; replay byte-identity of the package. |
 | **S3** | **Whole decode step**: L layers + final norm + LM head + argmax; `DecodeState` resident across calls; host loop calls the step program. | device (sm_120) | Token sequence identical to the oracle for 64 steps; per-step logits parity (not only argmax, so ties cannot hide errors); host contact per step = one submit + completion (+ optional token readback), counted by the frame. |
 | **S4** | **Device-resident loop**: `generate` as a compiled bounded `while` over `decode_step` with EOS early exit. Widen the control-flow lane from rank-1 f32 state to structured state; an explicit, IR-visible graph-capture ABI is an acceptable physical route if it is declared, not hidden. | device (sm_120) | One program invocation produces N tokens identical to S3; no host round-trip between steps; EOS stops the loop on device. |
 | **S5** | **Prefill program** sharing cache layout; typed `CacheHandoff` in IR. | device (sm_120) | `verify_phase_split` passes on device: prefill ▸ decode loop ≡ full forward for prompts that cross page boundaries. |
@@ -342,6 +342,126 @@ follow.
 Performance is out of scope until S4 passes. Timing rows follow the
 device-clock admission rules and must carry their route (Decision #12); no
 promotion is claimed by correctness slices.
+
+### 4e. S2 split (surveyed 2026-12-16 on main `6e783d514`)
+
+A code read of the sm_120 route shows that S2 needs six capabilities the
+compiler does not have yet, so it lands as four slices, each with its
+producer, consumer and device test (Decision #29). Today a sm_120
+`NativeTensorProgram` admits only `matmul`, `add`, `relu`, unweighted
+`rmsnorm`/`layer_norm` and `softmax` (`NativeTensorProgram.h:389-397`), every
+member must be `isMemoryEffectFree` (`:420`), the program returns one value
+(`:218`), and the frame ABI carries only compact rank-2 f32/f16/bf16 buffers
+(`NativeTensorProgramContract.h` `isPhysicalBuffer`).
+
+| Slice | Deliverable | Gap it closes |
+|---|---|---|
+| **S2a** | Paged KV write + read as members of one sm_120 frame (the effectful-member half of S1). | Effectful members; in-place (`readwrite`) operands; i32 and rank-1..4 buffers; per-stage status words checked by the frame; more than one program result. The read gets a device-checked table variant, because the existing sm_120 read trusts its table and relies on a host check in `runtime.py` that a frame does not run. |
+| **S2b** | Layer math members: weighted RMSNorm with IEEE `__nv_fsqrt_rn`, RoPE with a runtime position operand, elementwise multiply and SiLU (SwiGLU). | RMSNorm with `gamma` is refused on sm_120 (Apple-only, `PMPasses.cpp:2457`); no sm_120 RoPE lowering exists; the binary kernel is add-only and SiLU exists only as a standalone matmul epilogue. |
+| **S2c** | Single-query GQA attention over paged KV with a runtime length (`pos + 1`) as a member. | `flash_attn` needs contiguous K/V and static length; `tile.paged_attention_kernel` has no Graph op and no GQA. |
+| **S2d** | The layer: one Graph function, one retained frame, oracle parity against `reference_decode` layer 0, replay byte identity, the cache-sized-copy negative test. | Composition and acceptance. |
+
+**S2a design.**
+
+- **Admission is derived, not declared (Decision #30).** A `paged_kv_write`
+  member is admitted only when its `pages` operand is a program root, or the
+  result of an earlier write, whose *only* use is that write, and the final
+  pages of each written chain are a program result. Then the write may update
+  the root's storage in place with no copy, and SSA def-use already orders
+  every read after the write. A second reader of the pre-write pages, an
+  updated chain the program does not return, a member result nobody uses, and
+  a table/values/position not taken from a root are refused. Each refusal has
+  a negative lit fixture.
+- **Frame v4 (static).** Buffers carry a logical rank-1..4 shape and storage
+  `f32` (pages, values, read output) or `i32` (tables, positions, status
+  words); f16/bf16 pages are not admitted in S2a. The C ABI keeps its compact rank-2 physical
+  descriptor (leading axes folded, which is the same row-major byte layout),
+  and the frame JSON records the logical shape so the fold is declared rather
+  than silent (Decision #32). Stages list ordered operands with an access mode
+  (`read`, `write`, `readwrite`, `status`), so a member's pointer order is its
+  kernel's parameter order. Buffer roles add `inout` (a root that a stage
+  updates in place and that the program also returns) and `status` (an i32
+  word the frame zeroes before submit and checks after completion; any nonzero
+  word refuses the call and copies nothing back).
+- **Acceptance.** Append-then-read across a page boundary in one frame matches
+  the S0 oracle bitwise; a bad position or table entry is refused with the
+  caller's pages untouched; replaying the package reproduces the same bytes;
+  lit fixtures pass on the assertions-ON box.
+
+### 4f. S2a — paged KV write + read as one sm_120 native program (2026-12-16)
+
+S2a is the first native tensor program whose members have effects.
+
+- **Outlining.** `NativeTensorProgram.h::outline` sends an sm_120 function
+  made only of two or more `paged_kv_write`/`paged_kv_read` ops to
+  `outlineEffectful`. The admission rules are the ones in §4e. It emits one
+  member module per op and a host function of `tile.program_invoke`s. Each
+  invoke lists its operands in kernel order with `operand_access`. The write
+  takes `[pages(readwrite), table, values, position, status]`; the read takes
+  `[pages, table, out(write), status]`. Pages are updated in place. The only
+  cache-sized buffer is the root, so no copy exists (risk §6).
+- **Verification.** `NativeTensorProgramContract.h::verifyEffectfulInvocation`
+  re-derives the dataflow from the host body on its own. A read must use a
+  root or an earlier write. A readwrite must name a root argument. A write
+  must target a fresh alloc. Each member ends with exactly one fresh i32[1]
+  status word.
+- **Checked read.** The direct sm_120 read trusts its page table; runtime.py
+  checks the table on the host first. Inside a frame no host step runs, so a
+  member read lowers to `route = "checked"`
+  (`tessera_tile_paged_kv_read_f32_checked`). That kernel sign-extends each
+  table entry and compares it unsigned against `P`. An entry out of range
+  skips the element and sets the status word.
+- **Frame v4.** `exportEffectfulFrame` writes the frame schema, and
+  `tessera_nvidia_native_frame_{prepare,invoke}_v4` run it. The runtime
+  re-checks the roles, the per-operand access, the trailing status words and
+  that every buffer is used. It uploads the roots, zeroes the status words,
+  submits, and reads back. Any nonzero word refuses the call (rc 6), and no
+  output is copied. Python: `PreparedEffectfulFrame`, `NativeMemberRefused`.
+  This is a host-copy ABI; resident binding belongs to S3.
+- **Evidence.**
+  - RTX 5070 (The-Super-Bear): `tests/device/nvidia/test_paged_kv_program.py`
+    passes 13/13, bitwise (uint32) against the S0 oracle's layer-0 paged keys.
+    - Appends at positions 0, 15 (across a page boundary), 16 and 20, through a
+      permuted table, each followed in the same frame by a read of every live
+      token.
+    - Replay byte identity of target IR, members and images.
+    - Refusal of positions 64, −1 and 2^31−1, and of table entries −1, P and
+      −2^31, with the caller's outputs untouched.
+    - The single-cache-buffer check.
+  - `tests/unit/test_paged_kv_program_frame.py` passes 11/11 on the Mac and
+    on The-Super-Bear.
+  - Tajasarus (assertions-ON LLVM 23.1.1): `tests/tessera-ir` passes 606/606,
+    and `check-tessera-nvidia` passes 78/78, including
+    `sm120_paged_kv_read_checked_kernel.mlir`.
+  - Mac `tests/unit`, Apple dylib rebuilt: 33105 passed and 4 failed. One
+    failure was this branch's own missing diagnostic registration, since fixed.
+    Two passed once the full tree was built. The fourth,
+    `test_strict_retune_ledger_admits_on_its_exact_live_apple_host`, is the
+    sealed Apple ledger seeing a newer SDK on this host (sealed 27.2, live
+    27.3). S2a changes no Apple code.
+  - Device A/B on The-Super-Bear RTX 5070. Head `082def871` was compared
+    with main `6e783d514`, each in its own worktree and `build-nvidia-cuda`.
+    - Full `tests/device/nvidia`:
+      - head: 305 failed, 6259 passed, 59 skipped
+      - main: 305 failed, 6246 passed, 59 skipped
+    - The 305 failing IDs are the same on both, with none only on head and
+      none only on main. The 13 extra passes on head are the new
+      `test_paged_kv_program.py`.
+    - `check-tessera-nvidia`: head 78/78, main 77/77. The extra fixture is
+      the checked-read kernel.
+    - The commits after `082def871` change only diagnostic registration,
+      pass metadata and docs.
+    - The 305 shared failures are a pre-existing red lane on main and are
+      not attributed to S2a. They cluster in the dynamic-row/bounded/resident
+      LHS-RHS frontends, native recompute schedules, LSE checkpoint, shipped
+      GEMM delegate and source attention reverse. The most common causes are:
+      - `'NoneType' object has no attribute 'edge'` and `'rhs_chain'`
+      - `tile.program_invoke` shape errors at `--tessera-schedule-to-tile`
+      - `CUDA_ERROR_INVALID_HANDLE` from the descriptor invoke
+      - descriptor `device_error`
+    - S1c's A/B on 2026-12 showed the same order of failures on main (302).
+- **Not closed here.** Paged and pure members in one program (S2d), f16/bf16
+  pages, and no `@jit` route builds this program yet.
 
 ## 5. What this unlocks next (not in scope here)
 

@@ -35,6 +35,11 @@ static FailureOr<NativePagedKV> pagedKVContract(Operation *graph) {
   }
   if (strided && sm120)
     return graph->emitError("strided paged read needs an owning ROCm Target consumer"), failure();
+  // AR-DECODE-PROGRAM-1 S2a: inside a native program no host step validates the
+  // table before launch, so a member read checks every physical page on device.
+  const bool member = mod->hasAttr("tessera.native.tensor_program_member");
+  if (member && (!sm120 || strided))
+    return graph->emitError("a paged read program member needs the sm_120 row_major checked read"), failure();
   for (NamedAttribute attr : graph->getAttrs())
     if (attr.getName() != "start" && attr.getName() != "end" && attr.getName() != "schedule.artifact_hash" &&
         !(attr.getName() == "tessera.effect_kind" && attr.getValue() == StringAttr::get(graph->getContext(), "pure")))
@@ -62,8 +67,14 @@ static FailureOr<NativePagedKV> pagedKVContract(Operation *graph) {
       builder.getNamedAttr("shape", dims), builder.getNamedAttr("bindings", names),
       builder.getNamedAttr("target", target), builder.getNamedAttr("arch", arch),
       builder.getNamedAttr("page_ownership", builder.getStringAttr("read_only_borrow")),
-      builder.getNamedAttr("table_bounds", builder.getStringAttr("runtime_checked_physical_page_indices")),
+      member ? builder.getNamedAttr("table_bounds", builder.getStringAttr("kernel_checked_status_word"))
+             : builder.getNamedAttr("table_bounds", builder.getStringAttr("runtime_checked_physical_page_indices")),
       builder.getNamedAttr("layout", builder.getStringAttr(strided ? "strided" : "row_major"))});
+  if (member) {
+    SmallVector<NamedAttribute> fields(contract.getValue());
+    fields.push_back(builder.getNamedAttr("refusal", builder.getStringAttr("i32_status_word")));
+    contract = builder.getDictionaryAttr(fields);
+  }
   if (strided) {
     SmallVector<NamedAttribute> fields(contract.getValue());
     fields.push_back(builder.getNamedAttr("page_stride_policy", builder.getStringAttr("positive_runtime_element_strides")));
@@ -107,10 +118,13 @@ static LogicalResult lowerNativePagedKV(ModuleOp mod) {
         c->function.getBody().front().getOperations().size() != 3)
       return scheduled->emitError("paged Schedule contract changed after hashing");
     bool strided = c->contract.getAs<StringAttr>("layout").getValue() == "strided";
-    StringRef entry = strided ? "tessera_tile_paged_kv_read_f32_strided" : "tessera_tile_paged_kv_read_f32_direct";
+    bool checked = c->contract.get("refusal") != nullptr;
+    StringRef entry = strided ? "tessera_tile_paged_kv_read_f32_strided"
+        : checked ? "tessera_tile_paged_kv_read_f32_checked" : "tessera_tile_paged_kv_read_f32_direct";
     if (SymbolTable::lookupSymbolIn(mod, entry)) return scheduled->emitError("paged entry collision");
     OpBuilder builder(mod.getContext()); builder.setInsertionPointToEnd(mod.getBody());
-    SmallVector<Type> args(3, LLVM::LLVMPointerType::get(mod.getContext())); args.append(strided ? 11 : 7, builder.getI64Type());
+    SmallVector<Type> args(checked ? 4 : 3, LLVM::LLVMPointerType::get(mod.getContext()));
+    args.append(strided ? 11 : 7, builder.getI64Type());
     auto fn = LLVM::LLVMFuncOp::create(builder, scheduled->getLoc(), entry,
         LLVM::LLVMFunctionType::get(LLVM::LLVMVoidType::get(mod.getContext()), args, false));
     if (c->contract.getAs<StringAttr>("target").getValue() == "nvidia_sm120")
@@ -120,9 +134,17 @@ static LogicalResult lowerNativePagedKV(ModuleOp mod) {
     auto block = fn.addEntryBlock(builder); builder.setInsertionPointToStart(block);
     OperationState kernel(scheduled->getLoc(), "tile.paged_kv_read_kernel"); kernel.addOperands(block->getArguments());
     kernel.addAttribute("storage", builder.getStringAttr("f32")); kernel.addAttribute("table_storage", builder.getStringAttr("i32"));
-    kernel.addAttribute("route", builder.getStringAttr("direct"));
+    kernel.addAttribute("route", builder.getStringAttr(checked ? "checked" : "direct"));
     if (strided) kernel.addAttribute("page_layout", builder.getStringAttr("strided"));
     builder.create(kernel);
+    if (checked) {
+      // A program member's launch contract: one thread per gathered element.
+      auto shape = c->contract.getAs<DenseI64ArrayAttr>("shape").asArrayRef();
+      int64_t elements = shape[6] * shape[3] * shape[4];
+      fn->setAttr("tessera.native.program_scalars", builder.getDenseI64ArrayAttr(shape));
+      fn->setAttr("tessera.native.program_geometry",
+          builder.getDenseI64ArrayAttr({(elements + 255) / 256, 1, 1, 256, 1, 1}));
+    }
     LLVM::ReturnOp::create(builder, scheduled->getLoc(), ValueRange{}); c->function.erase();
   }
   return success();
@@ -233,6 +255,13 @@ static LogicalResult lowerNativePagedKVWrite(ModuleOp mod) {
     kernel.addAttribute("route", builder.getStringAttr("direct"));
     kernel.addAttribute("page_ownership", builder.getStringAttr("in_place"));
     builder.create(kernel);
+    if (mod->hasAttr("tessera.native.tensor_program_member")) {
+      auto shape = c->contract.getAs<DenseI64ArrayAttr>("shape").asArrayRef();
+      int64_t elements = shape[5] * shape[3] * shape[4];
+      fn->setAttr("tessera.native.program_scalars", builder.getDenseI64ArrayAttr(shape));
+      fn->setAttr("tessera.native.program_geometry",
+          builder.getDenseI64ArrayAttr({(elements + 255) / 256, 1, 1, 256, 1, 1}));
+    }
     LLVM::ReturnOp::create(builder, scheduled->getLoc(), ValueRange{}); c->function.erase();
   }
   return success();

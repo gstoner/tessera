@@ -3225,14 +3225,19 @@ LogicalResult ESLowRankCorrectionKernelOp::verify() {
 LogicalResult PagedKVReadKernelOp::verify() {
   auto layout = getOperation()->getAttrOfType<StringAttr>("page_layout");
   bool strided = layout && layout.getValue() == "strided";
-  if ((getOperation()->hasAttr("page_layout") && !strided) ||
-      getInputs().size() != (strided ? 14u : 10u))
+  auto routeAttr = getOperation()->getAttrOfType<StringAttr>("route");
+  // AR-DECODE-PROGRAM-1 S2a: the checked route adds an i32 status pointer
+  // after the output and bounds every physical page on device.
+  bool checked = routeAttr && routeAttr.getValue() == "checked";
+  unsigned pointers = checked ? 4u : 3u;
+  if ((getOperation()->hasAttr("page_layout") && !strided) || (checked && strided) ||
+      getInputs().size() != (strided ? 14u : checked ? 11u : 10u))
     return emitOpError(
-        "expects pages, page table, output, seven dimensions; strided pages additionally require four element strides");
-  for (Value pointer : getInputs().take_front(3))
+        "expects pages, page table, output, seven dimensions; strided pages additionally require four element strides; the checked route adds a status pointer after the output");
+  for (Value pointer : getInputs().take_front(pointers))
     if (!isa<LLVM::LLVMPointerType>(pointer.getType()))
-      return emitOpError("pages, page table, and output must be !llvm.ptr");
-  for (Value dim : getInputs().drop_front(3))
+      return emitOpError("pages, page table, output and status must be !llvm.ptr");
+  for (Value dim : getInputs().drop_front(pointers))
     if (!dim.getType().isInteger(64))
       return emitOpError("paged-KV dimensions must be i64");
   auto storage = getOperation()->getAttrOfType<StringAttr>("storage");
@@ -3242,8 +3247,8 @@ LogicalResult PagedKVReadKernelOp::verify() {
     return emitOpError("currently requires storage=\"f32\"");
   if (!table || table.getValue() != "i32")
     return emitOpError("requires table_storage=\"i32\"");
-  if (!route || route.getValue() != "direct")
-    return emitOpError("canonical materializer currently requires route=\"direct\"");
+  if (!route || (route.getValue() != "direct" && route.getValue() != "checked"))
+    return emitOpError("canonical materializer currently requires route=\"direct\" or \"checked\"");
   return success();
 }
 

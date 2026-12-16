@@ -16802,3 +16802,5 @@ Steps 2 and 3 of APPLE-NTBI-1 stay open (above).
 ## `AR-DECODE-PROGRAM-1-S1b-2026-11-22`: sibling outcome — not applicable — no Apple lowering changed; `schedule.argreduce` claims only `nvidia_sm120` modules. Apple belongs to slice S7. ([plan](../../compiler/AR_DECODE_PROGRAM_PLAN.md#4c-s1b--row-argmaxargmin-on-sm_120-2026-11-22))
 
 ## `AR-DECODE-PROGRAM-1-S1c-2026-11-23`: sibling outcome — not applicable — no Apple lowering changed; Apple GPU keeps its own fused `tessera.gather` lane, and `schedule.embedding_gather` claims only `nvidia_sm120` modules. Apple belongs to slice S7. ([plan](../../compiler/AR_DECODE_PROGRAM_PLAN.md#4d-s1c--embedding-row-gather-on-sm_120-2026-11-23))
+
+## `AR-DECODE-PROGRAM-1-S2a-2026-12-16`: sibling outcome — not applicable — the effectful outliner and frame v4 claim only `nvidia_sm120` modules; the apple7 tensor-program branches in `NativeTensorProgramContract.h` keep their own schema and are unchanged (the v4 verifier dispatches on schema 4 only). Apple belongs to slice S7. ([plan](../../compiler/AR_DECODE_PROGRAM_PLAN.md#4f-s2a--paged-kv-write--read-as-one-sm_120-native-program-2026-12-16))

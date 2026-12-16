@@ -12,8 +12,10 @@ uint64_t nativeFrameThreadIdentity() {
 }
 struct NativeFrameStage {
   CUfunction function = nullptr;
-  uint32_t inputCount = 0, scalarCount = 0;
-  std::array<uint32_t,9> buffers{};
+  // operandCount pointers precede the scalars: inputCount reads plus one
+  // written buffer for schemas 1-3, the ordered access list for schema 4.
+  uint32_t inputCount = 0, scalarCount = 0, operandCount = 0;
+  std::array<uint32_t,12> buffers{};
   std::array<int64_t,8> scalars{};
   std::array<uint32_t,3> grid{}, block{};
 };
@@ -41,6 +43,10 @@ struct NativeFrameOwner {
   size_t bytes = 0;
   uint64_t generation = 0;
   bool resident = false, poisoned = false;
+  // AR-DECODE-PROGRAM-1 S2a: schema-4 owners carry status words and in-place
+  // roots; only invoke_v4 may run them.
+  bool effectful = false;
+  std::vector<uint32_t> statusIds;
   ~NativeFrameOwner() {
     if (getpid()!=process || !context || cuCtxPushCurrent(context)!=CUDA_SUCCESS) return;
     unsigned long long live=0;
@@ -74,7 +80,7 @@ bool nativeFrameDrain(NativeFrameOwner &owner, bool status) {
 }
 bool nativeFrameView(const TesseraNvidiaMatmulHostView &actual,
                      const TesseraNvidiaMatmulHostView &expected) {
-  size_t width=expected.dtype==1?4:2;
+  size_t width=(expected.dtype==1 || expected.dtype==4)?4:2;
   return actual.data && reinterpret_cast<uintptr_t>(actual.data)%width==0 &&
       actual.bytes==expected.bytes && actual.dtype==expected.dtype &&
       actual.rank==2 && actual.shape[0]==expected.shape[0] &&
@@ -204,10 +210,10 @@ bool planNativeFrameActive(const NativeFrameOwner &owner,
 }
 bool submitNativeFrameStage(NativeFrameOwner &owner,size_t index) {
   auto &stage=owner.stages[index];
-  std::array<CUdeviceptr,9> pointers{};
-  std::array<void *,17> arguments{};
+  std::array<CUdeviceptr,12> pointers{};
+  std::array<void *,20> arguments{};
   size_t cursor=0;
-  for (size_t i=0;i<=stage.inputCount;++i) {
+  for (size_t i=0;i<stage.operandCount;++i) {
     pointers[i]=owner.bindings[stage.buffers[i]];
     arguments[cursor++]=&pointers[i];
   }
@@ -227,6 +233,7 @@ int invokeNativeFrame(uint64_t handle,const TesseraNvidiaMatmulHostView *roots,s
   auto found=nativeFrames.find(handle);
   if (found==nativeFrames.end()) return bad("invalid native frame handle");
   auto &owner=*found->second;
+  if (owner.effectful) return bad("effectful native frame requires invoke_v4");
   bool resident=streams!=nullptr;
   if ((resident && producerCount!=rootCount) || (!resident && producerCount))
     return bad("native frame producer stream count differs");
@@ -329,6 +336,7 @@ int validateNativeFrameMetadata(
         return bad("native frame member metadata differs");
       NativeFrameStage stage;
       stage.inputCount=source.input_count;stage.scalarCount=source.scalar_count;
+      stage.operandCount=source.input_count+1;
       for (size_t j=0;j<=stage.inputCount;++j) {
         size_t id=source.buffers[j];
         if (id>=count || (j<stage.inputCount ? !initialized[id] : initialized[id]))
@@ -394,6 +402,53 @@ int validateNativeFrameRows(NativeFrameOwner &owner,const uint8_t *rowBuffers,
   owner.rowPlans.assign(plans,plans+owner.stages.size());
   return 0;
 }
+// Shared by schemas 1-4: bind the exact live context, load each member image
+// once, check every kernel's pointer/scalar parameter ABI, then own a stream
+// and a dedicated arena. Any failure leaves no registered handle.
+template <class Step>
+int loadNativeFrame(std::unique_ptr<NativeFrameOwner> &owner,const Step *steps,
+    size_t stageCount,size_t count,uint64_t *handle) {
+  if (!current(owner->context) ||
+      !ok(cuCtxGetId(owner->context,&owner->identity),"native frame context identity"))
+    return bad("native frame requires an exact live SM120 context");
+  owner->modules.reserve(stageCount);
+  std::map<std::string,size_t> images;
+  for (size_t i=0;i<stageCount;++i) {
+    std::string image(static_cast<const char *>(steps[i].image),steps[i].image_bytes);
+    if (image.find('\0')!=std::string::npos || image.find(".target sm_120a")==std::string::npos)
+      return bad("native frame requires a complete SM120a PTX image");
+    auto imageFound=images.find(image);
+    size_t id=0;
+    if (imageFound==images.end()) {
+      id=owner->modules.size();owner->modules.push_back(nullptr);
+      if (!ok(cuModuleLoadData(&owner->modules[id],image.c_str()),"load native program image")) return 1;
+      images.emplace(std::move(image),id);
+    } else id=imageFound->second;
+    if (!ok(cuModuleGetFunction(&owner->stages[i].function,owner->modules[id],steps[i].entry),
+        "resolve native program entry")) return 1;
+    auto &stage=owner->stages[i];
+    size_t params=stage.operandCount+stage.scalarCount;
+    for (size_t j=0;j<params;++j) {
+      size_t offset=0,bytes=0;
+      if (!ok(cuFuncGetParamInfo(stage.function,j,&offset,&bytes),"native member parameter ABI") ||
+          offset!=j*8 || bytes!=8) return bad("native member pointer/scalar parameter ABI differs");
+    }
+    size_t offset=0,bytes=0;
+    if (cuFuncGetParamInfo(stage.function,params,&offset,&bytes)!=CUDA_ERROR_INVALID_VALUE)
+      return bad("native member parameter count differs");
+  }
+  if (!ok(cuStreamCreate(&owner->stream,CU_STREAM_NON_BLOCKING),"create native program stream")) return 1;
+  // Reuse the allocator implementation with dedicated program storage.
+  // Other prepared owners cannot invalidate this frame's profile or outputs.
+  owner->arena=std::make_shared<Scratch>();
+  owner->arena->context=owner->context;owner->arena->identity=owner->identity;
+  if (!owner->arena->grow(owner->bytes) || !owner->arena->growHost(owner->bytes)) return 1;
+  owner->bindings.resize(count);
+  owner->capacityStages=owner->stages;
+  owner->activeDescriptors=owner->descriptors;
+  const uint64_t id=nextHandle++;
+  nativeFrames.emplace(id,std::move(owner));*handle=id;return 0;
+}
 int prepareNativeFrame(
     const TesseraNvidiaMatmulHostView *buffers,const uint8_t *roles,size_t count,
     const TesseraNvidiaNativeFrameStepV1 *steps,size_t stageCount,
@@ -437,47 +492,158 @@ int prepareNativeFrame(
             return bad("native shape capacity projection differs from selected grid");
       }
     }
-    if (!current(owner->context) ||
-        !ok(cuCtxGetId(owner->context,&owner->identity),"native frame context identity"))
-      return bad("native frame requires an exact live SM120 context");
-    owner->modules.reserve(stageCount);
-    std::map<std::string,size_t> images;
-    for (size_t i=0;i<stageCount;++i) {
-      std::string image(static_cast<const char *>(steps[i].image),steps[i].image_bytes);
-      if (image.find('\0')!=std::string::npos || image.find(".target sm_120a")==std::string::npos)
-        return bad("native frame requires a complete SM120a PTX image");
-      auto imageFound=images.find(image);
-      size_t id=0;
-      if (imageFound==images.end()) {
-        id=owner->modules.size();owner->modules.push_back(nullptr);
-        if (!ok(cuModuleLoadData(&owner->modules[id],image.c_str()),"load native program image")) return 1;
-        images.emplace(std::move(image),id);
-      } else id=imageFound->second;
-      if (!ok(cuModuleGetFunction(&owner->stages[i].function,owner->modules[id],steps[i].entry),
-          "resolve native program entry")) return 1;
-      auto &stage=owner->stages[i];
-      size_t params=stage.inputCount+1+stage.scalarCount;
-      for (size_t j=0;j<params;++j) {
-        size_t offset=0,bytes=0;
-        if (!ok(cuFuncGetParamInfo(stage.function,j,&offset,&bytes),"native member parameter ABI") ||
-            offset!=j*8 || bytes!=8) return bad("native member pointer/scalar parameter ABI differs");
-      }
-      size_t offset=0,bytes=0;
-      if (cuFuncGetParamInfo(stage.function,params,&offset,&bytes)!=CUDA_ERROR_INVALID_VALUE)
-        return bad("native member parameter count differs");
-    }
-    if (!ok(cuStreamCreate(&owner->stream,CU_STREAM_NON_BLOCKING),"create native program stream")) return 1;
-    // Reuse the allocator implementation with dedicated program storage.
-    // Other prepared owners cannot invalidate this frame's profile or outputs.
-    owner->arena=std::make_shared<Scratch>();
-    owner->arena->context=owner->context;owner->arena->identity=owner->identity;
-    if (!owner->arena->grow(owner->bytes) || !owner->arena->growHost(owner->bytes)) return 1;
-    owner->bindings.resize(count);
-    owner->capacityStages=owner->stages;
-    owner->activeDescriptors=owner->descriptors;
-    const uint64_t id=nextHandle++;
-    nativeFrames.emplace(id,std::move(owner));*handle=id;return 0;
+    return loadNativeFrame(owner,steps,stageCount,count,handle);
   } catch (...) {return bad("native frame preparation failed");}
+}
+// AR-DECODE-PROGRAM-1 S2a: schema-4 metadata. The compiler derived in-place
+// legality; this checks the same dataflow independently so a forged record
+// cannot read unwritten storage, write a root it does not own, or reuse a
+// status word. Pure: no CUDA calls.
+int validateEffectfulMetadata(
+    const TesseraNvidiaMatmulHostView *buffers,const uint8_t *roles,size_t count,
+    const TesseraNvidiaNativeFrameStepV4 *steps,size_t stageCount,
+    const uint32_t *outputIds,size_t outputCount,NativeFrameOwner &owner) {
+  if (!buffers || !roles || !steps || !outputIds || count<2 || count>128 ||
+      stageCount<1 || stageCount>64 || outputCount<1 || outputCount>count)
+    return bad("invalid effectful native frame metadata extent");
+  std::vector<bool> initialized(count,false),read(count,false),updated(count,false),used(count,false);
+  for (size_t i=0;i<count;++i) {
+    const auto &buffer=buffers[i];
+    if (buffer.data || buffer.rank!=2 || (buffer.dtype!=1 && buffer.dtype!=4) || roles[i]>4 ||
+        buffer.shape[0]<=0 || buffer.shape[1]<=0 ||
+        buffer.shape[0]>INT32_MAX || buffer.shape[1]>INT32_MAX)
+      return bad("effectful native frame buffer storage/layout differs");
+    const __int128 bytes=(__int128)buffer.shape[0]*buffer.shape[1]*4;
+    if (bytes>INT64_MAX || bytes!=buffer.bytes || buffer.strides[0]!=buffer.shape[1]*4 ||
+        buffer.strides[1]!=4 || owner.bytes>SIZE_MAX-255 || buffer.bytes>SIZE_MAX-owner.bytes-255)
+      return bad("effectful native frame buffer storage/layout differs");
+    if (roles[i]==4 && (buffer.dtype!=4 || buffer.bytes!=4))
+      return bad("effectful native frame status word must be one i32");
+    owner.descriptors.push_back(buffer);
+    owner.offsets.push_back(owner.bytes);
+    owner.bytes=(owner.bytes+buffer.bytes+255)&~size_t(255);
+    if (roles[i]==0 || roles[i]==3) {owner.roots.push_back(i);initialized[i]=true;}
+    if (roles[i]==4) owner.statusIds.push_back(i);
+  }
+  std::vector<bool> returned(count,false);
+  for (size_t i=0;i<outputCount;++i) {
+    uint32_t id=outputIds[i];
+    if (id>=count || returned[id] || (roles[id]!=2 && roles[id]!=3))
+      return bad("effectful native frame outputs must be distinct output or inout buffers");
+    returned[id]=true;owner.outputs.push_back(id);
+  }
+  for (size_t i=0;i<count;++i)
+    if ((roles[i]==2 || roles[i]==3) && !returned[i])
+      return bad("effectful native frame output or inout buffer is not returned");
+  if (owner.roots.empty()) return bad("effectful native frame needs roots");
+  for (size_t i=0;i<stageCount;++i) {
+    const auto &source=steps[i];
+    if (!source.image || !source.image_bytes || source.image_bytes>16*1024*1024 ||
+        !source.entry || !source.entry[0] || source.operand_count<2 ||
+        source.operand_count>12 || source.scalar_count>8)
+      return bad("effectful native frame member metadata differs");
+    NativeFrameStage stage;
+    stage.operandCount=source.operand_count;stage.scalarCount=source.scalar_count;
+    std::vector<size_t> writes;
+    for (size_t j=0;j<stage.operandCount;++j) {
+      size_t id=source.buffers[j];
+      uint8_t access=source.access[j];
+      if (id>=count || access>3) return bad("effectful native frame operand differs");
+      bool legal=false;
+      switch (access) {
+      case 0: legal=initialized[id] && roles[id]!=4; read[id]=true; break;
+      case 1: legal=(roles[id]==1 || roles[id]==2) && !initialized[id]; writes.push_back(id); break;
+      case 2: legal=roles[id]==3; updated[id]=true; break;
+      case 3: legal=roles[id]==4 && !used[id] && j+1==stage.operandCount; break;
+      }
+      if (!legal) return bad("effectful native frame reads unwritten storage, writes storage it does not own, or reuses a status word");
+      used[id]=true;
+      stage.buffers[j]=id;
+    }
+    if (source.access[stage.operandCount-1]!=3)
+      return bad("each effectful native frame member owns one trailing status word");
+    for (size_t id : writes) initialized[id]=true;
+    uint64_t threads=1;
+    for (size_t axis=0;axis<3;++axis) {
+      if (!source.grid[axis] || source.grid[axis]>(axis?65535u:2147483647u) ||
+          !source.block[axis] || source.block[axis]>(axis==2?64u:1024u))
+        return bad("native frame launch geometry exceeds device bounds");
+      stage.grid[axis]=source.grid[axis];stage.block[axis]=source.block[axis];
+      threads*=source.block[axis];
+    }
+    if (threads>1024) return bad("native frame block exceeds thread capacity");
+    for (size_t j=0;j<stage.scalarCount;++j) {
+      if (source.scalars[j]<0) return bad("effectful native frame scalar must be a non-negative i64 value");
+      stage.scalars[j]=source.scalars[j];
+    }
+    owner.stages.push_back(stage);
+  }
+  for (size_t i=0;i<count;++i)
+    if (!used[i] || (roles[i]==1 && !read[i]) || ((roles[i]==1 || roles[i]==2) && !initialized[i]) ||
+        (roles[i]==3 && !updated[i]))
+      return bad("effectful native frame has unused, unwritten or mislabeled storage");
+  owner.effectful=true;
+  return 0;
+}
+int invokeEffectfulFrame(uint64_t handle,const TesseraNvidiaMatmulHostView *roots,size_t rootCount,
+    const TesseraNvidiaMatmulHostView *outputs,size_t outputCount,int32_t *status,size_t statusCount) {
+  auto found=nativeFrames.find(handle);
+  if (found==nativeFrames.end()) return bad("invalid native frame handle");
+  auto &owner=*found->second;
+  if (!owner.effectful) return bad("invoke_v4 requires an effectful native frame");
+  if ((status && statusCount!=owner.statusIds.size()) || (!status && statusCount))
+    return bad("effectful native frame status extent differs");
+  if (!nativeFrameViews(owner,roots,rootCount,outputs,outputCount,false,owner.descriptors) ||
+      !nativeFrameContext(owner)) return 1;
+  owner.generation=0;
+  ++owner.arena->generation;
+  owner.stages=owner.capacityStages;
+  for (size_t i=0;i<owner.bindings.size();++i) owner.bindings[i]=owner.arena->base+owner.offsets[i];
+  auto *host=static_cast<unsigned char *>(owner.arena->host);
+  // Snapshot every root before any upload, so a caller output never feeds back.
+  for (size_t i=0;i<rootCount;++i)
+    std::memcpy(host+owner.offsets[owner.roots[i]],roots[i].data,roots[i].bytes);
+  bool ok_=true;
+  for (size_t i=0;i<rootCount && ok_;++i) {
+    size_t id=owner.roots[i];
+    ok_=ok(cuMemcpyHtoDAsync(owner.bindings[id],host+owner.offsets[id],roots[i].bytes,owner.stream),
+          "upload effectful native program root");
+  }
+  for (size_t i=0;i<owner.statusIds.size() && ok_;++i)
+    ok_=ok(cuMemsetD32Async(owner.bindings[owner.statusIds[i]],0,1,owner.stream),"zero native member status");
+  if (ok_) ok_=submitNativeFrame(owner);
+  for (size_t i=0;i<owner.statusIds.size() && ok_;++i) {
+    size_t id=owner.statusIds[i];
+    ok_=ok(cuMemcpyDtoHAsync(host+owner.offsets[id],owner.bindings[id],4,owner.stream),
+          "stage native member status");
+  }
+  for (size_t i=0;i<outputCount && ok_;++i) {
+    size_t id=owner.outputs[i];
+    ok_=ok(cuMemcpyDtoHAsync(host+owner.offsets[id],owner.bindings[id],outputs[i].bytes,owner.stream),
+          "stage effectful native program output");
+  }
+  if (!nativeFrameDrain(owner,ok_)) return 1;
+  std::string refused;
+  for (size_t i=0;i<owner.statusIds.size();++i) {
+    int32_t word=0;
+    std::memcpy(&word,host+owner.offsets[owner.statusIds[i]],4);
+    if (status) status[i]=word;
+    if (word) {
+      for (size_t stage=0;stage<owner.stages.size();++stage) {
+        const auto &member=owner.stages[stage];
+        if (member.buffers[member.operandCount-1]==owner.statusIds[i])
+          refused="native program member "+std::to_string(stage)+" refused (status "+std::to_string(word)+")";
+      }
+    }
+  }
+  // A refused member leaves every caller output untouched; the uploaded copy
+  // of an inout root may be partially written and is discarded with the call.
+  if (!refused.empty()) {bad(refused.c_str());return 6;}
+  for (size_t i=0;i<outputCount;++i)
+    std::memcpy(outputs[i].data,host+owner.offsets[owner.outputs[i]],outputs[i].bytes);
+  owner.resident=false;
+  owner.generation=owner.arena->generation;
+  return 0;
 }
 } // namespace
 extern "C" int tessera_nvidia_native_frame_prepare_v1(
@@ -565,6 +731,7 @@ extern "C" int tessera_nvidia_native_frame_profile_v1(uint64_t handle,int repeat
   auto found=nativeFrames.find(handle);
   if (found==nativeFrames.end()) return bad("invalid native frame handle");
   auto &owner=*found->second;
+  if (owner.effectful) return bad("effectful native frame profiling is not admitted");
   if (!stageMs || !programMs || stageCount!=owner.stages.size() ||
       repeats<1 || repeats>(captured?4096:1000000) || (captured!=0 && captured!=1) ||
       (captured && uint64_t(repeats)*stageCount>65536) ||
@@ -628,4 +795,34 @@ extern "C" int tessera_nvidia_native_frame_close_v1(uint64_t handle) {
              live!=CUDA_ERROR_DEINITIALIZED)
     return bad("native frame context retirement cannot be confirmed");
   nativeFrames.erase(found);return 0;
+}
+extern "C" int tessera_nvidia_native_frame_prepare_v4(
+    const TesseraNvidiaMatmulHostView *buffers,const uint8_t *roles,size_t count,
+    const TesseraNvidiaNativeFrameStepV4 *steps,size_t stageCount,
+    const uint32_t *outputIds,size_t outputCount,uint64_t *handle) {
+  error.clear();if (handle) *handle=0;
+  if (getpid()!=process) return bad("native frame cannot cross fork");
+  if (!handle) return bad("invalid effectful native frame metadata extent");
+  std::lock_guard<std::mutex> lock(mutex);
+  try {
+    auto owner=std::make_unique<NativeFrameOwner>();
+    if (int status=validateEffectfulMetadata(buffers,roles,count,steps,stageCount,
+            outputIds,outputCount,*owner)) return status;
+    return loadNativeFrame(owner,steps,stageCount,count,handle);
+  } catch (...) {return bad("effectful native frame preparation failed");}
+}
+extern "C" int tessera_nvidia_native_frame_invoke_v4(uint64_t handle,
+    const TesseraNvidiaMatmulHostView *roots,size_t rootCount,
+    const TesseraNvidiaMatmulHostView *outputs,size_t outputCount,
+    int32_t *status,size_t statusCount) {
+  error.clear();if (getpid()!=process) return bad("native frame cannot cross fork");
+  std::lock_guard<std::mutex> lock(mutex);
+  try {return invokeEffectfulFrame(handle,roots,rootCount,outputs,outputCount,status,statusCount);}
+  catch (...) {
+    auto found=nativeFrames.find(handle);
+    if (found!=nativeFrames.end()) {
+      found->second->generation=0;nativeFrameDrain(*found->second,false);
+    }
+    return bad("effectful native frame invocation failed");
+  }
 }

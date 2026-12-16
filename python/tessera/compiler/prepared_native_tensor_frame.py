@@ -51,8 +51,97 @@ def _integers(values, *, limit, count=None):
     return values
 
 
+_ACCESS = {"read": 0, "write": 1, "readwrite": 2, "status": 3}
+_ROLES_V4 = {"input": 0, "private": 1, "output": 2, "inout": 3, "status": 4}
+_STORAGE_V4 = {"f32": (1, np.dtype("float32")), "i32": (4, np.dtype("int32"))}
+
+
+def _physical(shape):
+    """Fold leading logical axes into the compact rank-two C descriptor.
+
+    Row-major bytes are identical; the frame record keeps the logical shape,
+    so the fold is declared in the transport rather than lost (Decision #32).
+    """
+    rows = 1
+    for extent in shape[:-1]:
+        rows *= extent
+    return rows, shape[-1]
+
+
+def validate_effectful_frame(frame):
+    """Validate a schema-4 (effectful paged-KV) frame record.
+
+    Transport structure only; C++ re-derives initialization, ownership and the
+    one-status-word-per-member rule from the same record.
+    """
+    keys = {"schema", "target", "architecture", "function", "buffers", "roots", "stages", "outputs"}
+    if (not isinstance(frame, dict) or set(frame) != keys
+            or frame["schema"] != "tessera.native.tensor_program_frame.v4"
+            or frame["target"] != "nvidia_sm120" or frame["architecture"] != "sm_120"
+            or not isinstance(frame["function"], str)):
+        raise ValueError("effectful native frame schema/target differs")
+    buffers = frame["buffers"]
+    if not isinstance(buffers, list) or not 2 <= len(buffers) <= 128:
+        raise ValueError("native frame buffer extent differs")
+    for index, spec in enumerate(buffers):
+        if (not isinstance(spec, dict) or set(spec) != {"id", "role", "shape", "storage", "bytes"}
+                or type(spec["id"]) is not int or spec["id"] != index
+                or spec["role"] not in _ROLES_V4 or spec["storage"] not in _STORAGE_V4):
+            raise ValueError("effectful native frame buffer identity/role/storage differs")
+        if not isinstance(spec["shape"], list) or not 1 <= len(spec["shape"]) <= 4:
+            raise ValueError("effectful native frame buffer rank differs")
+        shape = _integers(spec["shape"], limit=2**31)
+        rows, _ = _physical(shape)
+        count = rows * shape[-1]
+        if (not all(shape) or rows >= 2**31 or type(spec["bytes"]) is not int
+                or spec["bytes"] != count * 4 or spec["bytes"] >= 2**63):
+            raise ValueError("effectful native frame physical buffer bytes differ")
+        if spec["role"] == "status" and (spec["storage"] != "i32" or shape != [1]):
+            raise ValueError("effectful native frame status word must be one i32")
+    roots = _integers(frame["roots"], limit=len(buffers))
+    if not roots or roots != [i for i, spec in enumerate(buffers) if spec["role"] in {"input", "inout"}]:
+        raise ValueError("effectful native frame root roles differ")
+    outputs = _integers(frame["outputs"], limit=len(buffers))
+    returned = {i for i, spec in enumerate(buffers) if spec["role"] in {"output", "inout"}}
+    if not outputs or len(set(outputs)) != len(outputs) or set(outputs) != returned:
+        raise ValueError("effectful native frame outputs differ from output/inout roles")
+    stages = frame["stages"]
+    if not isinstance(stages, list) or not 1 <= len(stages) <= 64:
+        raise ValueError("native frame stage extent differs")
+    for stage in stages:
+        if (not isinstance(stage, dict)
+                or set(stage) != {"member", "entry", "operands", "scalars", "geometry"}
+                or not isinstance(stage["member"], str) or not isinstance(stage["entry"], str)
+                or not stage["entry"] or "\0" in stage["entry"]
+                or not isinstance(stage["operands"], list) or not 2 <= len(stage["operands"]) <= 12):
+            raise ValueError("effectful native frame stage fields differ")
+        for operand in stage["operands"]:
+            if (not isinstance(operand, dict) or set(operand) != {"buffer", "access"}
+                    or type(operand["buffer"]) is not int
+                    or not 0 <= operand["buffer"] < len(buffers)
+                    or operand["access"] not in _ACCESS):
+                raise ValueError("effectful native frame operand differs")
+            role = buffers[operand["buffer"]]["role"]
+            allowed = {"read": {"input", "inout", "private", "output"}, "write": {"private", "output"},
+                       "readwrite": {"inout"}, "status": {"status"}}[operand["access"]]
+            if role not in allowed:
+                raise ValueError("effectful native frame operand access differs from its buffer role")
+        if stage["operands"][-1]["access"] != "status":
+            raise ValueError("each effectful member owns one trailing status word")
+        scalars = _integers(stage["scalars"], limit=2**63)
+        geometry = _integers(stage["geometry"], limit=2**32, count=6)
+        if (len(scalars) > 8 or not all(geometry) or geometry[0] >= 2**31
+                or geometry[1] > 65535 or geometry[2] > 65535
+                or geometry[3] > 1024 or geometry[4] > 1024 or geometry[5] > 64
+                or geometry[3] * geometry[4] * geometry[5] > 1024):
+            raise ValueError("effectful native frame launch extent differs")
+
+
 def validate_frame(frame):
     """Validate transport structure; C++ verifies initialization and ownership."""
+    if isinstance(frame, dict) and frame.get("schema") == "tessera.native.tensor_program_frame.v4":
+        validate_effectful_frame(frame)
+        return
     bounded = isinstance(frame, dict) and frame.get("schema") == "tessera.native.tensor_program_frame.v2"
     shaped = isinstance(frame, dict) and frame.get("schema") == "tessera.native.tensor_program_frame.v3"
     keys = {"schema", "target", "architecture", "function", "buffers", "roots", "stages", "output"}
@@ -479,3 +568,139 @@ class PreparedNativeTensorFrame:
                 _quarantine[id(self)] = self
         else:
             self._release_shape_library()
+
+
+class NativeFrameStepV4(ct.Structure):
+    _fields_ = [
+        ("image", ct.c_void_p), ("image_bytes", ct.c_size_t), ("entry", ct.c_char_p),
+        ("operand_count", ct.c_uint32), ("scalar_count", ct.c_uint32),
+        ("buffers", ct.c_uint32 * 12), ("access", ct.c_uint8 * 12),
+        ("scalars", ct.c_int64 * 8),
+        ("grid", ct.c_uint32 * 3), ("block", ct.c_uint32 * 3),
+    ]
+
+
+def _effectful_descriptor(spec, data=None):
+    storage, _ = _STORAGE_V4[spec["storage"]]
+    rows, columns = _physical(spec["shape"])
+    return HostView(data, spec["bytes"], storage, 2, (ct.c_int64 * 2)(rows, columns),
+                    (ct.c_int64 * 2)(columns * 4, 4))
+
+
+class NativeMemberRefused(RuntimeError):
+    """A native program member set its status word; no output was written."""
+
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.status = tuple(status)
+
+
+class PreparedEffectfulFrame(PreparedNativeTensorFrame):
+    """Retained C++ execution of a schema-4 (effectful paged-KV) frame.
+
+    Host-copy ABI: roots are uploaded, in-place roots are updated on the device
+    copy and returned as outputs, and a nonzero member status word refuses the
+    call with every caller output untouched. Resident binding is S3 work.
+    """
+
+    def __init__(self, frame, images, *, provider=None):  # noqa: D107 - see class
+        validate_effectful_frame(frame)
+        if len(images) != len(frame["stages"]) or any(not isinstance(image, bytes) for image in images):
+            raise ValueError("native frame images differ from its member count")
+        if provider is None:
+            from tessera import runtime as rt
+
+            provider = rt._load_nvidia_ptx_launch()
+        if provider is None or not hasattr(provider, "tessera_nvidia_native_frame_prepare_v4"):
+            raise RuntimeError("effectful native frame requires its updated native provider")
+        self._bounded = self._shaped = False
+        self._shape_companion = self._shape_library = None
+        self._frame = copy.deepcopy(frame)
+        self._active = copy.deepcopy(frame["buffers"])
+        self.lib = provider
+        self.pid, self.thread = os.getpid(), threading.current_thread()
+        self.handle = 0
+        self._borrowed = self._failed_borrows = ()
+        self._streams = ()
+        lib = provider
+        views = ct.POINTER(HostView)
+        lib.tessera_nvidia_native_frame_prepare_v4.argtypes = [
+            views, ct.POINTER(ct.c_uint8), ct.c_size_t, ct.POINTER(NativeFrameStepV4), ct.c_size_t,
+            ct.POINTER(ct.c_uint32), ct.c_size_t, ct.POINTER(ct.c_uint64)]
+        lib.tessera_nvidia_native_frame_prepare_v4.restype = ct.c_int
+        lib.tessera_nvidia_native_frame_invoke_v4.argtypes = [
+            ct.c_uint64, views, ct.c_size_t, views, ct.c_size_t, ct.POINTER(ct.c_int32), ct.c_size_t]
+        lib.tessera_nvidia_native_frame_invoke_v4.restype = ct.c_int
+        for name, args in (("stats", [ct.c_uint64, ct.POINTER(ct.c_uint64), ct.c_size_t]),
+                           ("close", [ct.c_uint64])):
+            function = getattr(lib, "tessera_nvidia_native_frame_" + name + "_v1")
+            function.argtypes, function.restype = args, ct.c_int
+        lib.tessera_nvidia_matmul_last_error.argtypes = []
+        lib.tessera_nvidia_matmul_last_error.restype = ct.c_char_p
+        specs = frame["buffers"]
+        descriptors = (HostView * len(specs))(*(_effectful_descriptor(spec) for spec in specs))
+        roles = (ct.c_uint8 * len(specs))(*(_ROLES_V4[spec["role"]] for spec in specs))
+        steps = (NativeFrameStepV4 * len(images))()
+        retained = []
+        for index, (stage, image) in enumerate(zip(frame["stages"], images, strict=True)):
+            retained.append(ct.create_string_buffer(image))
+            step = steps[index]
+            step.image, step.image_bytes, step.entry = ct.addressof(retained[-1]), len(image), stage["entry"].encode()
+            step.operand_count, step.scalar_count = len(stage["operands"]), len(stage["scalars"])
+            for ordinal, operand in enumerate(stage["operands"]):
+                step.buffers[ordinal] = operand["buffer"]
+                step.access[ordinal] = _ACCESS[operand["access"]]
+            for ordinal, value in enumerate(stage["scalars"]):
+                step.scalars[ordinal] = value
+            step.grid[:] = stage["geometry"][:3]
+            step.block[:] = stage["geometry"][3:]
+        outputs = (ct.c_uint32 * len(frame["outputs"]))(*frame["outputs"])
+        handle = ct.c_uint64()
+        self._check(lib.tessera_nvidia_native_frame_prepare_v4(
+            descriptors, roles, len(specs), steps, len(steps), outputs, len(outputs), ct.byref(handle)))
+        self.handle = handle.value
+
+    def __call__(self, roots, *, output=None, outputs=None):
+        """Run the frame; return the program results in source order."""
+        self._owner()
+        if output is not None:
+            raise ValueError("an effectful native frame returns several results; pass outputs=")
+        specs = self._frame["buffers"]
+        if len(roots) != len(self._frame["roots"]):
+            raise ValueError("native frame root count differs")
+        views = []
+        for value, index in zip(roots, self._frame["roots"], strict=True):
+            spec = specs[index]
+            dtype = _STORAGE_V4[spec["storage"]][1]
+            if (not isinstance(value, np.ndarray) or value.dtype != dtype
+                    or tuple(value.shape) != tuple(spec["shape"]) or not value.flags.c_contiguous):
+                raise ValueError("effectful native frame root shape/storage differs (host C-contiguous)")
+            views.append(_effectful_descriptor(spec, value.ctypes.data))
+        if outputs is None:
+            outputs = tuple(np.empty(specs[i]["shape"], dtype=_STORAGE_V4[specs[i]["storage"]][1])
+                            for i in self._frame["outputs"])
+        if len(outputs) != len(self._frame["outputs"]):
+            raise ValueError("effectful native frame output count differs")
+        results = []
+        for value, index in zip(outputs, self._frame["outputs"], strict=True):
+            spec = specs[index]
+            dtype = _STORAGE_V4[spec["storage"]][1]
+            if (not isinstance(value, np.ndarray) or value.dtype != dtype
+                    or tuple(value.shape) != tuple(spec["shape"])
+                    or not value.flags.c_contiguous or not value.flags.writeable):
+                raise ValueError("effectful native frame output shape/storage differs")
+            results.append(_effectful_descriptor(spec, value.ctypes.data))
+        statuses = sum(1 for spec in specs if spec["role"] == "status")
+        words = (ct.c_int32 * statuses)()
+        status = self.lib.tessera_nvidia_native_frame_invoke_v4(
+            self.handle, (HostView * len(views))(*views), len(views),
+            (HostView * len(results))(*results), len(results), words, statuses)
+        if status == 6:
+            message = self.lib.tessera_nvidia_matmul_last_error()
+            raise NativeMemberRefused(message.decode() if message else "native program member refused",
+                                      list(words))
+        self._check(status)
+        return tuple(outputs)
+
+    def profile(self, repeats=100, *, captured=False):
+        raise RuntimeError("effectful native frame profiling is not admitted (S4 owns timing)")

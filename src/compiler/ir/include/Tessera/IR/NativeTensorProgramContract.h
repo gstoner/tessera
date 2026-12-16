@@ -75,6 +75,143 @@ inline mlir::LogicalResult verifyFrameCapacity(
   }
   return success();
 }
+// AR-DECODE-PROGRAM-1 S2a: schema-4 (effectful paged-KV) buffers are static
+// compact f32 or i32 of rank one to four. The C ABI folds the leading axes into
+// a rank-two physical descriptor (the same row-major bytes); exportFrame keeps
+// the logical shape in the frame record so the fold is declared, not silent.
+inline bool isEffectfulBuffer(mlir::Type raw) {
+  auto type = mlir::dyn_cast<mlir::MemRefType>(raw);
+  if (!type || !type.hasStaticShape() || type.getRank() < 1 || type.getRank() > 4 ||
+      !type.getLayout().isIdentity() || type.getMemorySpace() ||
+      (!type.getElementType().isF32() && !type.getElementType().isInteger(32)))
+    return false;
+  int64_t bytes = 4, rows = 1;
+  for (auto [axis, extent] : llvm::enumerate(type.getShape())) {
+    if (extent <= 0 || extent > INT32_MAX || bytes > INT64_MAX / extent) return false;
+    bytes *= extent;
+    if (axis + 1 < size_t(type.getRank())) rows *= extent;
+    if (rows > INT32_MAX) return false;
+  }
+  return true;
+}
+inline mlir::LogicalResult verifyEffectfulFrameCapacity(
+    mlir::Operation *anchor, llvm::ArrayRef<mlir::Type> buffers, size_t stages) {
+  using namespace mlir;
+  if (buffers.size() < 2 || buffers.size() > 128 || stages < 1 || stages > 64)
+    return anchor->emitOpError("native frame supports at most 64 stages and 128 buffers");
+  __int128 arena = 0;
+  for (Type raw : buffers) {
+    if (!isEffectfulBuffer(raw))
+      return anchor->emitOpError("effectful native frame requires static f32/i32 buffers of rank one to four");
+    __int128 bytes = 4;
+    for (int64_t extent : cast<MemRefType>(raw).getShape()) bytes *= extent;
+    arena = (arena + bytes + 255) & ~static_cast<__int128>(255);
+    if (arena > UINT64_MAX)
+      return anchor->emitOpError("native frame aligned arena exceeds its 64-bit capacity");
+  }
+  return success();
+}
+// Schema 4: each invocation lists ordered operands with an access mode, so a
+// member's pointer order is its kernel's parameter order. `readwrite` updates a
+// root in place (the program returns it), `write` fills a fresh allocation and
+// `status` is the member's own i32 refusal word, zeroed and checked by the frame.
+inline mlir::LogicalResult verifyEffectfulInvocation(mlir::Operation *op) {
+  using namespace mlir;
+  auto host = op->getParentOfType<func::FuncOp>();
+  auto module = op->getParentOfType<ModuleOp>();
+  auto schema = host ? host->getAttrOfType<IntegerAttr>("tessera.native.tensor_program") : IntegerAttr{};
+  if (programTarget(module) != ProgramTarget::SM120 || !schema || schema.getInt() != 4 ||
+      !host.getBody().hasOneBlock())
+    return op->emitOpError("effectful native program requires its sm_120 schema-4 host");
+  auto calleeRef = op->getAttrOfType<SymbolRefAttr>("callee");
+  if (!calleeRef || calleeRef.getNestedReferences().size() != 1)
+    return op->emitOpError("requires one isolated member::kernel symbol reference");
+  auto member = dyn_cast_or_null<ModuleOp>(
+      SymbolTable::lookupSymbolIn(module, calleeRef.getRootReference()));
+  if (!member || !member->hasAttr("tessera.native.tensor_program_member"))
+    return op->emitOpError("callee must belong to an owned native program member module");
+  auto access = op->getAttrOfType<ArrayAttr>("operand_access");
+  auto count = op->getAttrOfType<IntegerAttr>("input_count");
+  if (!access || access.size() != op->getNumOperands() || op->getNumOperands() < 2 ||
+      op->getNumOperands() > 12 || !count || !count.getType().isInteger(64))
+    return op->emitOpError("effectful invocation requires one access mode per operand");
+  for (Value argument : host.getArguments())
+    if (!isEffectfulBuffer(argument.getType()))
+      return op->emitOpError("program roots require static f32/i32 buffers of rank one to four");
+  // Accounting: which allocations are written (and by whom) before this op.
+  llvm::DenseSet<Value> written, retired, statusWords, updatedRoots;
+  SmallVector<Type> storage;
+  for (Value argument : host.getArguments()) storage.push_back(argument.getType());
+  size_t stages = 0;
+  for (Operation &candidate : host.getBody().front()) {
+    if (isa<memref::AllocOp>(candidate)) {
+      if (failed(mlir::verify(&candidate))) return failure();
+      storage.push_back(candidate.getResult(0).getType());
+    } else if (isInvocation(&candidate)) {
+      ++stages;
+    } else if (!isa<memref::DeallocOp, func::ReturnOp>(candidate)) {
+      return op->emitOpError("program contains an unaccounted memory effect");
+    }
+  }
+  if (failed(verifyEffectfulFrameCapacity(op, storage, stages))) return failure();
+  for (Operation &candidate : host.getBody().front()) {
+    if (&candidate == op) break;
+    if (auto release = dyn_cast<memref::DeallocOp>(candidate)) retired.insert(release.getMemref());
+    if (!isInvocation(&candidate)) continue;
+    auto modes = candidate.getAttrOfType<ArrayAttr>("operand_access");
+    if (!modes || modes.size() != candidate.getNumOperands())
+      return candidate.emitOpError("effectful invocation requires one access mode per operand");
+    for (auto [mode, buffer] : llvm::zip(modes, candidate.getOperands())) {
+      auto name = dyn_cast<StringAttr>(mode);
+      if (name && name.getValue() == "write") written.insert(buffer);
+      if (name && name.getValue() == "status") statusWords.insert(buffer);
+      if (name && name.getValue() == "readwrite") updatedRoots.insert(buffer);
+    }
+  }
+  bool sawStatus = false;
+  for (auto [index, entry] : llvm::enumerate(access)) {
+    auto mode = dyn_cast<StringAttr>(entry);
+    Value buffer = op->getOperand(index);
+    auto allocation = buffer.getDefiningOp<memref::AllocOp>();
+    bool rootArgument = isa<BlockArgument>(buffer) &&
+        cast<BlockArgument>(buffer).getOwner() == &host.getBody().front();
+    if (!mode || (!rootArgument && !allocation) || !isEffectfulBuffer(buffer.getType()))
+      return op->emitOpError("effectful operands are program roots or owned static allocations");
+    if (retired.contains(buffer))
+      return op->emitOpError("effectful operand was retired before its use");
+    StringRef name = mode.getValue();
+    if (name == "read") {
+      if (!rootArgument && !written.contains(buffer))
+        return op->emitOpError("a read operand must be a root or an earlier member's output");
+    } else if (name == "readwrite") {
+      // In-place storage belongs to a program root; the outliner derived that
+      // no other member reads the pre-write value.
+      if (!rootArgument)
+        return op->emitOpError("an in-place operand must be a program root");
+    } else if (name == "write") {
+      if (!allocation || written.contains(buffer) || statusWords.contains(buffer))
+        return op->emitOpError("a written operand must be a fresh owned allocation");
+    } else if (name == "status") {
+      auto word = cast<MemRefType>(buffer.getType());
+      if (!allocation || index + 1 != access.size() || sawStatus ||
+          statusWords.contains(buffer) || written.contains(buffer) ||
+          word.getRank() != 1 || word.getDimSize(0) != 1 || !word.getElementType().isInteger(32))
+        return op->emitOpError("each member owns one trailing fresh i32[1] status word");
+      sawStatus = true;
+    } else {
+      return op->emitOpError("operand access must be read, write, readwrite or status");
+    }
+  }
+  if (!sawStatus) return op->emitOpError("each member owns one trailing fresh i32[1] status word");
+  auto result = dyn_cast<func::ReturnOp>(host.getBody().front().back());
+  if (!result || result.getNumOperands() < 1)
+    return op->emitOpError("program must return at least one buffer");
+  llvm::DenseSet<Value> results;
+  for (Value value : result.getOperands())
+    if (!results.insert(value).second || (!isa<BlockArgument>(value) && !value.getDefiningOp<memref::AllocOp>()))
+      return op->emitOpError("program results are distinct roots or owned allocations");
+  return success();
+}
 // Match the versioned CUDA frame owner's grid and block ABI before export.
 inline bool isLaunchGeometry(llvm::ArrayRef<int64_t> geometry) {
   if (geometry.size() != 6) return false;
@@ -274,6 +411,8 @@ inline mlir::LogicalResult verifyInvocation(mlir::Operation *op) {
       return emitOpError("apple7 native program supports the static frame schema only");
   }
   auto moduleSchema = module->getAttrOfType<IntegerAttr>("tessera.native.tensor_program");
+  if (moduleSchema && moduleSchema.getType().isInteger(64) && moduleSchema.getInt() == 4)
+    return verifyEffectfulInvocation(op);
   if (!moduleSchema || !moduleSchema.getType().isInteger(64) ||
       (moduleSchema.getInt() != 1 && moduleSchema.getInt() != 2 && moduleSchema.getInt() != 3))
     return emitOpError("requires native program module schema 1, 2 or 3");

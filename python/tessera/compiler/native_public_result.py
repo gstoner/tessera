@@ -489,7 +489,10 @@ class AsyncSourceVJPFrame:
             if self._retiring and self._retirement_stream != stream:
                 raise ValueError('resume source VJP retirement on its original stream')
             frames=[self._forward]+([self._backward] if self._backward is not None else [])
-            if any(frame._owner._active for frame in frames):
+            owners=[frame._owner for frame in frames]
+            if any(owner is None for owner in owners):
+                raise ValueError('source VJP retirement requires scoped frames that own their readers')
+            if any(owner is not None and owner._active for owner in owners):
                 raise ValueError('source VJP retirement requires closed reader scopes')
             self._retirement_stream=stream
             try:

@@ -780,7 +780,9 @@ REGISTERED_PIPELINES: tuple[PipelineSpec, ...] = (
         name="tessera-x86-generated-to-llvm",
         passes=(
             "tessera-x86-keep-generated-kernels",
+            "tessera-x86-approximate-generated-math",
             "convert-scf-to-cf",
+            "convert-vector-to-llvm",
             "convert-math-to-llvm",
             "convert-arith-to-llvm",
             "convert-cf-to-llvm",

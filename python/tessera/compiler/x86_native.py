@@ -402,11 +402,14 @@ def generated_level_refusal(module: GraphIRModule, level: str) -> str | None:
     if not supports_elementwise(module):
         return f"{covered}; this elementwise request has no static Schedule/Tile contract"
     try:
-        subfamily = native_x86_kernel.admit(module).subfamily
+        request = native_x86_kernel.admit(module)
     except ValueError as exc:
         return f"{covered}: {exc}"
+    subfamily = request.subfamily
     if subfamily not in _GENERATED_ELEMENTWISE:
         return f"{covered}, not elementwise/{subfamily}"
+    if (subfamily, request.kind) in _GENERATED_REFUSED_KINDS:
+        return f"{covered}, not {subfamily}/{request.kind}"
     return unavailable_reason_for_architecture(level)
 
 
@@ -916,16 +919,20 @@ def supports_promoted_elementwise(module: GraphIRModule) -> bool:
 
 
 _GENERATED_LLVM_TOOLS = ("mlir-translate", "llc", "ld.lld")
-# Elementwise subfamilies with a generated kernel (X86GenerateElementwisePass):
-# the bit-exact ones. transcendental and binary_math (pow, silu_mul) use
-# polynomial approximations in the C kernels; their contract is an error
-# budget, so they need their own differential before joining.
+# Elementwise subfamilies with a generated kernel (X86GenerateElementwisePass).
+# The exact ones equal their C kernels bit for bit; transcendental and
+# binary_math (pow, silu_mul) are approximated by MLIR's polynomial patterns
+# and hold the C kernels' error budget (libm within atol/rtol 2e-5).
 _GENERATED_ELEMENTWISE = frozenset({
     "unary", "binary", "predicate", "compare", "logical", "bitwise", "where",
+    "transcendental", "binary_math",
 })
+# Kinds with no math op and no MLIR approximation.
+_GENERATED_REFUSED_KINDS = frozenset({("transcendental", "lgamma"), ("transcendental", "digamma")})
 _GENERATED_COVERAGE = (
     "x86 generated kernels at a declared level cover elementwise "
-    "unary, binary, predicate, compare, logical, bitwise and where"
+    "unary, binary, predicate, compare, logical, bitwise, where, "
+    "transcendental (not lgamma or digamma), pow and silu_mul"
 )
 _GENERATED_PAYLOAD_CACHE: OrderedDict[tuple[object, ...], tuple[str, bytes, str, str, str]] = OrderedDict()
 _GENERATED_PAYLOAD_CACHE_LIMIT = 64
@@ -1564,6 +1571,8 @@ def _package_x86_kernel(
         # X86-ISA-TIER-1 V2: same Tile kernel, same C ABI, generated for level.
         if family != "elementwise" or sub not in _GENERATED_ELEMENTWISE:
             raise ValueError(f"{_GENERATED_COVERAGE}, not {family}/{sub}")
+        if (sub, kind) in _GENERATED_REFUSED_KINDS:
+            raise ValueError(f"{_GENERATED_COVERAGE}, not {sub}/{kind}")
         target_ir, payload, compiler, toolchain, symbol = _lower_generated(artifact.tile_ir, level)
         architecture = level
         geometry = f"x86_{level.replace('-', '_')}_flat"

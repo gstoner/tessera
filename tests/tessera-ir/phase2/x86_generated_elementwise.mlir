@@ -88,7 +88,7 @@ module {
   llvm.func @where(%c: !llvm.ptr, %a: !llvm.ptr, %b: !llvm.ptr, %o: !llvm.ptr, %n: i64) {
     tile.elementwise_kernel %c, %a, %b, %o, %n {
       family = "where", kind = "where", storage = "f32",
-      output_storage = "f32"
+      condition_storage = "i8", output_storage = "f32"
     } : !llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr, i64
     llvm.return
   }

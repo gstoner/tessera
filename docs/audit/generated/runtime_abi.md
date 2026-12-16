@@ -4,7 +4,7 @@ Human-readable view. The canonical machine-readable artifact is `runtime_abi.csv
 
 ## Headline
 
-- **738** unique `extern "C" tessera_*` C ABI symbols across all backends.
+- **740** unique `extern "C" tessera_*` C ABI symbols across all backends.
 - **6 / 6** core runtime headers present.
 - **156** Apple GPU kernel families with per-dtype variants.
 
@@ -24,7 +24,7 @@ Human-readable view. The canonical machine-readable artifact is `runtime_abi.csv
 | Backend | Unique tessera_* symbols |
 |---------|-------------------------:|
 | `apple` | 396 |
-| `nvidia` | 104 |
+| `nvidia` | 106 |
 | `rocm` | 78 |
 | `x86` | 160 |
 
@@ -197,8 +197,8 @@ Pins declared in Python (`gpu_target.py` / `rocm_target.py`) and CMake (`cmake/T
 
 | Source | Declared value |
 |--------|----------------|
-| `python_gpu_target` | `13.4` |
-| `cmake_pins` | `13.4` |
+| `python_gpu_target` | `13.5` |
+| `cmake_pins` | `13.5` |
 
 ✅ Sources agree.
 
@@ -215,7 +215,7 @@ Pins declared in Python (`gpu_target.py` / `rocm_target.py`) and CMake (`cmake/T
 
 | Source | Declared value |
 |--------|----------------|
-| `python_rocm_target` | `10.0` |
-| `cmake_pins` | `10.0` |
+| `python_rocm_target` | `10.2` |
+| `cmake_pins` | `10.2` |
 
 ✅ Sources agree.

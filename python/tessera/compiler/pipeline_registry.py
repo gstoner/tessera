@@ -794,6 +794,7 @@ REGISTERED_PIPELINES: tuple[PipelineSpec, ...] = (
         verifier_passes=(),
         lit_fixtures=(
             "tests/tessera-ir/phase2/x86_generated_elementwise.mlir",
+            "tests/tessera-ir/phase2/x86_generated_approximated.mlir",
         ),
         phase="target",
         status="lit_verified",

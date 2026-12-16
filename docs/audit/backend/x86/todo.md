@@ -12871,3 +12871,5 @@ The plugin's x86 branch was refactored with the Apple consumer; the identity val
 ## `APPLE-NTBI-2-affine-norms-2026-11-25`: sibling outcome — not applicable — apple7-gated weighted-norm admission; the Zen 5 f32 unweighted norm contract is unchanged (its Tile consumer requires f32 storage, which no weighted apple7 norm carries).
 
 ## `APPLE-NTBI-2-cooperative-norms-2026-11-26`: sibling outcome — not applicable — apple7-only row-norm schedule; the Zen 5 f32 serial norm contract is unchanged (the simdgroup schedule is refused at f32).
+
+## `AR-DECODE-PROGRAM-1-S2a-2026-12-16`: sibling outcome — not applicable — no x86 lowering exists for paged KV; the effectful program and frame v4 claim only `nvidia_sm120` modules. x86 belongs to slice S7. ([plan](../../compiler/AR_DECODE_PROGRAM_PLAN.md#4f-s2a--paged-kv-write--read-as-one-sm_120-native-program-2026-12-16))

@@ -439,6 +439,27 @@ S2a is the first native tensor program whose members have effects.
     `test_strict_retune_ledger_admits_on_its_exact_live_apple_host`, is the
     sealed Apple ledger seeing a newer SDK on this host (sealed 27.2, live
     27.3). S2a changes no Apple code.
+  - Device A/B on The-Super-Bear RTX 5070. Head `082def871` was compared
+    with main `6e783d514`, each in its own worktree and `build-nvidia-cuda`.
+    - Full `tests/device/nvidia`:
+      - head: 305 failed, 6259 passed, 59 skipped
+      - main: 305 failed, 6246 passed, 59 skipped
+    - The 305 failing IDs are the same on both, with none only on head and
+      none only on main. The 13 extra passes on head are the new
+      `test_paged_kv_program.py`.
+    - `check-tessera-nvidia`: head 78/78, main 77/77. The extra fixture is
+      the checked-read kernel.
+    - The commits after `082def871` change only diagnostic registration,
+      pass metadata and docs.
+    - The 305 shared failures are a pre-existing red lane on main and are
+      not attributed to S2a. They cluster in the dynamic-row/bounded/resident
+      LHS-RHS frontends, native recompute schedules, LSE checkpoint, shipped
+      GEMM delegate and source attention reverse. The most common causes are:
+      - `'NoneType' object has no attribute 'edge'` and `'rhs_chain'`
+      - `tile.program_invoke` shape errors at `--tessera-schedule-to-tile`
+      - `CUDA_ERROR_INVALID_HANDLE` from the descriptor invoke
+      - descriptor `device_error`
+    - S1c's A/B on 2026-12 showed the same order of failures on main (302).
 - **Not closed here.** Paged and pure members in one program (S2d), f16/bf16
   pages, and no `@jit` route builds this program yet.
 

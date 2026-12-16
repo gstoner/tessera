@@ -745,6 +745,9 @@ REGISTERED_PIPELINES: tuple[PipelineSpec, ...] = (
         passes=(
             "declare-x86-pipeline-contract",
             "tessera-tile-to-x86",
+            # X86-ISA-TIER-1 V2: runs only with level=<x86-64 level>, and only
+            # for the elementwise family.
+            "tessera-x86-generate-elementwise",
             "verify-x86-executable",
         ),
         required_dialects=("tile", "tessera_x86", "func", "llvm", "arith"),
@@ -767,10 +770,32 @@ REGISTERED_PIPELINES: tuple[PipelineSpec, ...] = (
         ),
         lit_fixtures=(
             "tests/tessera-ir/phase2/x86_executable_pipeline.mlir",
+            "tests/tessera-ir/phase2/x86_generated_elementwise.mlir",
         ),
         phase="target",
         status="lit_verified",
         sprint="X86-TYPED-FAMILY-PLUGIN-1",
+    ),
+    PipelineSpec(
+        name="tessera-x86-generated-to-llvm",
+        passes=(
+            "tessera-x86-keep-generated-kernels",
+            "convert-scf-to-cf",
+            "convert-math-to-llvm",
+            "convert-arith-to-llvm",
+            "convert-cf-to-llvm",
+            "convert-func-to-llvm",
+            "reconcile-unrealized-casts",
+        ),
+        required_dialects=("func", "llvm", "arith", "math", "scf"),
+        targets=("x86",),
+        verifier_passes=(),
+        lit_fixtures=(
+            "tests/tessera-ir/phase2/x86_generated_elementwise.mlir",
+        ),
+        phase="target",
+        status="lit_verified",
+        sprint="X86-ISA-TIER-1",
     ),
 )
 

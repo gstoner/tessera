@@ -1353,6 +1353,41 @@ REGISTERED_PASSES: tuple[PassMetadata, ...] = (
         sprint="C6 (TIRx)",
     ),
     PassMetadata(
+        name="tessera-x86-generate-elementwise",
+        cpp_class="X86GenerateElementwisePass",
+        summary=(
+            "X86-ISA-TIER-1 V2: with a declared x86-64 level, gives each x86 "
+            "unary/binary f32 shim call a compiler-generated definition with "
+            "the same C ABI (vector loop at the level's f32 width plus a "
+            "scalar tail) and marks its tessera_x86.abi_call as generated."
+        ),
+        input_dialects=("tessera_x86", "func", "llvm", "arith"),
+        output_dialects=("tessera_x86", "func", "llvm", "arith", "math", "scf"),
+        required_attrs=(),
+        preserved_attrs=(),
+        diagnostic_codes=(),
+        # Runs after tessera-tile-to-x86 (no Layer-B entry), which follows the contract pass.
+        must_run_after=("declare-x86-pipeline-contract",),
+        pass_kind="lowering",
+        sprint="X86-ISA-TIER-1",
+    ),
+    PassMetadata(
+        name="tessera-x86-keep-generated-kernels",
+        cpp_class="X86KeepGeneratedKernelsPass",
+        summary=(
+            "Keeps only tessera_x86.generated kernel definitions so "
+            "tessera-x86-generated-to-llvm can lower them to the LLVM dialect."
+        ),
+        input_dialects=("tessera_x86", "func", "llvm", "arith", "math", "scf"),
+        output_dialects=("func", "llvm", "arith", "math", "scf"),
+        required_attrs=("tessera_x86.generated",),
+        preserved_attrs=("tessera_x86.level",),
+        diagnostic_codes=(),
+        must_run_after=("tessera-x86-generate-elementwise",),
+        pass_kind="lowering",
+        sprint="X86-ISA-TIER-1",
+    ),
+    PassMetadata(
         name="tessera-x86-materialize-layout-casts",
         cpp_class="X86GraphLayoutMaterializationPass",
         summary=(

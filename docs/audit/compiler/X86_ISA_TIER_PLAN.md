@@ -150,7 +150,7 @@ A v4 host cannot show a v3 build is free of AVX-512 by running it (Decision
 | Slice | What | State |
 |---|---|---|
 | V1 | `TESSERA_JIT_TARGET=x86-64[-v2\|-v3\|-v4]` makes `tessera-jit` compile for that level: one `TargetMachine` with that CPU drives both the LLVM optimizer and the code generator (it is passed to `ExecutionEngine::create`, not only to the optimizer), the vectorize lane's register tile follows the level, and a host that lacks a level's features refuses the compile naming them. Unset or `host` keeps `detectHost()`. `_jit_boundary.jit_target()` reports it; the compile cache keys on it; `TESSERA_JIT_OBJECT_DUMP` writes the generated object | **landed 2026-12-15** (evidence below) |
-| V2 | Route the `x86` target's families through generated code at a declared level, family by family with a differential against the C kernels (E2E-REAL-6, Decision #31). Design (owner, 2026-12-15): the x86 route's own Tile kernels are lowered to LLVM, not handed to `tessera-jit` -- one lowering authority | **elementwise unary/binary landed 2026-12-15**; the canonical x86 selector takes a declared level (`x86_level`) 2026-12-16 (evidence below); other families open |
+| V2 | Route the `x86` target's families through generated code at a declared level, family by family with a differential against the C kernels (E2E-REAL-6, Decision #31). Design (owner, 2026-12-15): the x86 route's own Tile kernels are lowered to LLVM, not handed to `tessera-jit` -- one lowering authority | **elementwise unary/binary landed 2026-12-15**; the canonical x86 selector takes a declared level (`x86_level`) 2026-12-16; predicate, compare, logical, bitwise and where 2026-12-16 (evidence below); approximated elementwise families and non-elementwise families open |
 | V3 | Paired v3-vs-v4 timing on Zen 5 per family, so the arbiter can pick between levels on measurement (Decision #28) | open |
 
 **V1 evidence (2026-12-15).** A vectorized f32 `matmul + add` run through
@@ -242,4 +242,34 @@ selector is where a level belongs.) With `x86_level`:
 Without `x86_level` nothing changes. Choosing a level automatically (for
 example v3 on a host without AVX-512) is a measured decision and belongs to V3.
 
-Open in V2: the remaining families.
+**V2 exact elementwise families (2026-12-16): predicate, compare, logical,
+bitwise, where.** `tessera-x86-generate-elementwise` is now table-driven over
+every exact elementwise C kernel: each family's C ABI, element types and kind
+numbering. The lane count is the level's register width over the kernel's
+widest element (16 / 16 / 32 / 64 bytes for `x86-64` / `-v2` / `-v3` / `-v4`),
+so logical i8 runs 16 / 32 / 64 lanes and compare f32 -> bool runs 4 / 8 / 16.
+The unary kinds of a binary-ABI family (logical `not`, bitwise `not` and
+`popcount`) are passed a null second pointer by the Target IR and never load
+it. Semantics follow the C kernels: compare is ordered except `ne`; `isfinite`
+is ordered `|x| < inf`; any nonzero byte is a true bool. With these the
+selector admits every exact elementwise family.
+
+| Host | numpy reference, every level it can run (19 kinds, n = 1, 7, 33, 100, 1000) | AVX-512 C kernel, bit for bit | image registers |
+|---|---|---|---|
+| Tajasarus (Zen 5) | all four levels pass | pass, all levels | pass |
+| Princess-Luna (Zen 5) | all four levels pass | pass, all levels | pass |
+| Super-Bear (Zen 2) | `x86-64`, `-v2`, `-v3` pass; v4 refused naming the missing AVX-512 features | n/a (no AVX-512) | pass |
+
+`test_x86_generated_elementwise.py` at 148c362f2: Tajasarus 812 passed /
+1 skipped, Princess-Luna 812 passed / 1 skipped (the host-refusal test; both
+run every level), Super-Bear 506 passed / 307 skipped (v4 and C-kernel cases).
+The typed-logic, where, logical and bitwise suites plus pass metadata and the
+pipeline registry: 390 passed on both Zen 5 boxes, 345 passed / 45 skipped on
+Super-Bear. The lit fixture adds a logical i8 case (32-byte vectors at v3) and
+a where case; phase2 has no failures on Tajasarus (assertions-ON LLVM), where
+the x86 and canonical-compile unit suites are 4237 passed / 176 skipped.
+
+Open in V2: the approximated elementwise families (`transcendental`,
+`binary_math`: pow, silu_mul), whose C kernels are polynomial approximations,
+so their differential is an error budget rather than bit equality; and the
+non-elementwise families (softmax, reductions, norms, matmul, attention).

@@ -1,5 +1,8 @@
 """X86-ISA-TIER-1 V2: x86 elementwise kernels generated at a declared level.
 
+Families: unary and binary f32 (2026-12-15); predicate, compare, logical,
+bitwise and where (2026-12-16) -- every exact elementwise C kernel.
+
 The x86 Target IR calls hand-written AVX-512 C kernels. With a declared
 x86-64 level, ``tessera-x86-executable{level=...}`` gives the call a
 compiler-generated definition with the same C ABI, and LLVM compiles it for
@@ -217,19 +220,14 @@ def test_generated_images_use_the_level_registers(op_name: str, tmp_path) -> Non
     assert "zmm" in text["x86-64-v4"]
 
 
-def test_a_level_is_refused_outside_elementwise_unary_binary() -> None:
+def test_a_level_is_refused_for_an_approximated_family() -> None:
+    """transcendental's C kernels are polynomial approximations: an error
+    budget, not bit equality, so no generated kernel claims to match them."""
     if reason := _compiler_reason():
         pytest.skip(reason)
-    t = _type(8)
-    predicate = GraphIRModule(functions=[GraphIRFunction(
-        name="x86_generated", args=[IRArg("x", t)],
-        result_types=[IRType("tensor<8xi1>", ("8",), "bool")],
-        body=[IROp(result="o", op_name="tessera.isnan", operands=["%x"], operand_types=[str(t)],
-                   result_type="tensor<8xi1>", kwargs={})],
-        return_values=["%o"],
-    )])
-    with pytest.raises(ValueError, match="elementwise unary/binary only"):
-        x86_native.package_elementwise(predicate, pipeline_name=PIPELINE, level="x86-64-v3")
+    with pytest.raises(ValueError, match="not elementwise/transcendental"):
+        x86_native.package_elementwise(_module("tessera.exp", 8), pipeline_name=PIPELINE,
+                                       level="x86-64-v3")
 
 
 def test_unknown_level_is_refused() -> None:
@@ -264,7 +262,7 @@ def _softmax_module() -> GraphIRModule:
 def test_selector_refuses_a_family_without_generated_kernels() -> None:
     from tessera.compiler.canonical_compile import canonical_compile
 
-    with pytest.raises(ValueError, match="cover elementwise unary/binary f32 only, not softmax"):
+    with pytest.raises(ValueError, match="bitwise and where, not softmax"):
         canonical_compile(_softmax_module(), target="x86", options={"x86_level": "x86-64-v3"},
                           enable_tool_validation=False)
 
@@ -340,3 +338,207 @@ def test_selector_packages_and_runs_generated_code_at_each_host_level(op_name: s
             np.testing.assert_allclose(output, want, rtol=1e-6, atol=1e-6, equal_nan=True)
         else:
             assert _same_bits(output, want), f"{level} {kind} differs from the IEEE reference"
+
+
+# ---------------------------------------------------------------------------
+# The exact families beyond unary/binary: predicate, compare, logical,
+# bitwise, where. Their C kernels are exact (no approximation), so the
+# generated kernel must equal both a numpy reference and the C kernel bit for
+# bit, at every level the host runs.
+# ---------------------------------------------------------------------------
+
+PREDICATE = {"tessera.isnan": "isnan", "tessera.isinf": "isinf", "tessera.isfinite": "isfinite"}
+COMPARE = {"tessera.eq": "eq", "tessera.ne": "ne", "tessera.lt": "lt",
+           "tessera.le": "le", "tessera.gt": "gt", "tessera.ge": "ge"}
+LOGICAL = {"tessera.logical_and": "and", "tessera.logical_or": "or",
+           "tessera.logical_xor": "xor", "tessera.logical_not": "not"}
+BITWISE = {"tessera.bitwise_and": "and", "tessera.bitwise_or": "or",
+           "tessera.bitwise_xor": "xor", "tessera.bitwise_not": "not",
+           "tessera.popcount": "popcount"}
+WHERE = {"tessera.where": "where"}
+EXACT = {**PREDICATE, **COMPARE, **LOGICAL, **BITWISE, **WHERE}
+# 1..1000 covers a tail at every lane count (4..64; logical i8 reaches 64).
+EXACT_LENGTHS = (1, 7, 33, 100, 1000)
+
+
+def _signature(op_name: str) -> tuple[list[str], str]:
+    """(operand dtypes, result dtype) in Graph IR dtype names."""
+    if op_name in PREDICATE:
+        return ["fp32"], "bool"
+    if op_name in COMPARE:
+        return ["fp32", "fp32"], "bool"
+    if op_name in LOGICAL:
+        return (["bool"] if op_name == "tessera.logical_not" else ["bool", "bool"]), "bool"
+    if op_name in BITWISE:
+        unary = op_name in {"tessera.bitwise_not", "tessera.popcount"}
+        return (["int32"] if unary else ["int32", "int32"]), "int32"
+    return ["bool", "fp32", "fp32"], "fp32"
+
+
+_MLIR = {"fp32": "f32", "bool": "i1", "int32": "i32"}
+_NUMPY = {"fp32": np.float32, "bool": np.bool_, "int32": np.int32}
+
+
+def _exact_module(op_name: str, n: int) -> GraphIRModule:
+    operands, result = _signature(op_name)
+    types = [IRType(f"tensor<{n}x{_MLIR[d]}>", (str(n),), d) for d in operands]
+    out = IRType(f"tensor<{n}x{_MLIR[result]}>", (str(n),), result)
+    names = "cab"[:3] if len(operands) == 3 else "ab"[:len(operands)]
+    return GraphIRModule(functions=[GraphIRFunction(
+        name="x86_generated_exact", args=[IRArg(name, t) for name, t in zip(names, types)],
+        result_types=[out],
+        body=[IROp(result="o", op_name=op_name, operands=[f"%{name}" for name in names],
+                   operand_types=[str(t) for t in types], result_type=str(out), kwargs={})],
+        return_values=["%o"],
+    )])
+
+
+def _exact_inputs(op_name: str, n: int) -> list[np.ndarray]:
+    rng = np.random.default_rng(1000 + n)
+    operands, _ = _signature(op_name)
+    specials = np.array([0.0, -0.0, 1.5, -1.5, np.inf, -np.inf, np.nan, 1e-40, 3.4e38],
+                        dtype=np.float32)
+    drawn: list[np.ndarray] = []
+    for dtype in operands:
+        if dtype == "fp32":
+            values = np.round(rng.standard_normal(n) * 2).astype(np.float32)  # ties for eq
+            take = min(n, specials.size)
+            values[rng.choice(n, take, replace=False)] = rng.permutation(specials)[:take]
+        elif dtype == "bool":
+            values = (rng.random(n) < 0.5)
+        else:
+            values = rng.integers(-(1 << 31), (1 << 31) - 1, n, dtype=np.int64).astype(np.int32)
+        drawn.append(np.ascontiguousarray(values))
+    if op_name in COMPARE and n > 4:
+        drawn[1][: n // 4] = drawn[0][: n // 4]  # equal pairs
+    return drawn
+
+
+def _exact_reference(op_name: str, inputs: list[np.ndarray]) -> np.ndarray:
+    kind = EXACT[op_name]
+    with np.errstate(all="ignore"):
+        if op_name in PREDICATE:
+            return {"isnan": np.isnan, "isinf": np.isinf, "isfinite": np.isfinite}[kind](inputs[0])
+        if op_name in COMPARE:
+            return {"eq": np.equal, "ne": np.not_equal, "lt": np.less, "le": np.less_equal,
+                    "gt": np.greater, "ge": np.greater_equal}[kind](*inputs)
+        if op_name in LOGICAL:
+            return {"and": np.logical_and, "or": np.logical_or, "xor": np.logical_xor,
+                    "not": np.logical_not}[kind](*inputs)
+        if op_name in BITWISE:
+            if kind == "popcount":
+                bits = np.unpackbits(inputs[0].view(np.uint8)).reshape(-1, 32)
+                return bits.sum(axis=1).astype(np.int32)
+            return {"and": np.bitwise_and, "or": np.bitwise_or, "xor": np.bitwise_xor,
+                    "not": np.bitwise_not}[kind](*inputs).astype(np.int32)
+        return np.where(inputs[0], inputs[1], inputs[2]).astype(np.float32)
+
+
+def _exact_launch(package: x86_native.X86NativePackage, op_name: str,
+                  inputs: list[np.ndarray]) -> np.ndarray:
+    artifact = rt.RuntimeArtifact(
+        metadata={"target": "x86"}, tile_ir=package.tile_ir, target_ir=package.target_ir,
+        native_image=package.image, launch_descriptor=package.descriptor,
+    )
+    return _exact_run(artifact, package.descriptor, op_name, inputs)
+
+
+def _exact_run(artifact, descriptor, op_name: str, inputs: list[np.ndarray]) -> np.ndarray:
+    _, result = _signature(op_name)
+    sentinel = {"fp32": np.float32(12345.0), "bool": True, "int32": np.int32(0x5A5A5A5A)}[result]
+    output = np.full(inputs[0].shape, sentinel, dtype=_NUMPY[result])
+    names = [binding.name for binding in descriptor.buffers]
+    values: dict[str, object] = dict(zip(names[:-1], inputs))
+    values[names[-1]] = output
+    values["N"] = output.size
+    launched = rt.launch(artifact, values)
+    assert launched["ok"] is True, launched.get("reason")
+    assert launched["execution_kind"] == "native_cpu"
+    return output
+
+
+def _exact_equal(got: np.ndarray, want: np.ndarray) -> bool:
+    if got.dtype == np.float32:
+        return _same_bits(got, want.astype(np.float32))
+    return bool(np.array_equal(got, want))
+
+
+_EXACT_CASES = [(op, n) for op in EXACT for n in EXACT_LENGTHS]
+
+
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("op_name,n", _EXACT_CASES)
+def test_generated_exact_family_matches_numpy(level: str, op_name: str, n: int) -> None:
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    if not x86_native.host_supports_architecture(level):
+        pytest.skip(x86_native.unavailable_reason_for_architecture(level) or level)
+    package = x86_native.package_elementwise(_exact_module(op_name, n), pipeline_name=PIPELINE,
+                                             level=level)
+    assert package.image.architecture == level
+    assert package.descriptor.entry_symbol.startswith(f"tessera_x86_gen_{level.replace('-', '_')}_")
+    assert package.descriptor.provenance["codegen"] == "generated_llvm"
+    inputs = _exact_inputs(op_name, n)
+    got = _exact_launch(package, op_name, inputs)
+    want = _exact_reference(op_name, inputs)
+    assert _exact_equal(got, want), (level, op_name, n, got, want)
+
+
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("op_name", list(EXACT))
+def test_generated_exact_family_equals_the_avx512_c_kernel(level: str, op_name: str) -> None:
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    if not x86_native.host_supports_architecture(level):
+        pytest.skip(x86_native.unavailable_reason_for_architecture(level) or level)
+    if reason := x86_native.unavailable_reason():
+        pytest.skip(f"no C kernel to compare against: {reason}")
+    for n in EXACT_LENGTHS:
+        module = _exact_module(op_name, n)
+        inputs = _exact_inputs(op_name, n)
+        generated = _exact_launch(
+            x86_native.package_elementwise(module, pipeline_name=PIPELINE, level=level),
+            op_name, inputs)
+        shim = _exact_launch(x86_native.package_elementwise(module, pipeline_name=PIPELINE),
+                             op_name, inputs)
+        assert _exact_equal(generated, shim), (n, generated, shim)
+
+
+@pytest.mark.parametrize("op_name", ["tessera.lt", "tessera.logical_xor", "tessera.popcount",
+                                     "tessera.where"])
+def test_generated_exact_images_use_the_level_registers(op_name: str, tmp_path) -> None:
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    module = _exact_module(op_name, 1000)
+    text = {
+        level: _disassemble(
+            x86_native.package_elementwise(module, pipeline_name=PIPELINE, level=level).image.payload,
+            tmp_path)
+        for level in ("x86-64", "x86-64-v3", "x86-64-v4")
+    }
+    assert "zmm" not in text["x86-64"] and "ymm" not in text["x86-64"]
+    assert "ymm" in text["x86-64-v3"] and "zmm" not in text["x86-64-v3"]
+    assert "zmm" in text["x86-64-v4"]
+
+
+def test_selector_packages_an_exact_family_at_each_host_level() -> None:
+    from tessera.compiler.canonical_compile import canonical_compile
+
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    levels = _host_levels()
+    if not levels:
+        pytest.skip(x86_native._level_host_refusal(LEVELS[0]) or "no runnable x86-64 level")
+    # 33 compares: the measured threshold (32K) would retain this on the
+    # AVX-512 route; a declared level does not apply it.
+    op_name, n = "tessera.le", 33
+    inputs = _exact_inputs(op_name, n)
+    want = _exact_reference(op_name, inputs)
+    for level in levels:
+        result = canonical_compile(_exact_module(op_name, n), target="x86",
+                                   options={"x86_level": level}, enable_tool_validation=False)
+        assert result.executable, result.reason
+        assert result.native_image is not None and result.native_image.architecture == level
+        assert result.launch_descriptor is not None
+        got = _exact_run(result.to_runtime_artifact(), result.launch_descriptor, op_name, inputs)
+        assert _exact_equal(got, want), level

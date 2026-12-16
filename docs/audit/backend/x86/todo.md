@@ -45,7 +45,11 @@ C kernels on both Zen 5 boxes and against an IEEE reference on all three x86
 boxes, including Super-Bear at v3 (plan §5). Since 2026-12-16 the canonical
 x86 selector takes it: `canonical_compile(..., target="x86",
 options={"x86_level": level})` packages those families as generated code and
-refuses every other family with the reason.
+refuses every other family with the reason. Also since 2026-12-16 the
+predicate, compare, logical, bitwise and where families are generated too
+(bit-exact against the C kernels on both Zen 5 boxes, against numpy on all
+three); the approximated elementwise families and the non-elementwise ones
+stay open (plan §5).
 Deferred work and the trigger for each are in the plan's §4; the v3 slices are
 in §5.
 

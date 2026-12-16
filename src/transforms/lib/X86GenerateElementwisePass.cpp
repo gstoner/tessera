@@ -1,13 +1,16 @@
 //===- X86GenerateElementwisePass.cpp - generated x86 elementwise kernels -===//
 //
-// X86-ISA-TIER-1 V2 (first family): the x86 Target IR calls the hand-written
-// AVX-512 C kernels `tessera_x86_avx512_unary_f32` / `..._binary_f32`. With a
+// X86-ISA-TIER-1 V2: the x86 Target IR calls hand-written AVX-512 C
+// elementwise kernels (`tessera_x86_avx512_{unary,binary,predicate,compare}
+// _f32`, `..._logical_i8`, `..._bitwise_i32`, `..._where_f32`). With a
 // declared x86-64 level, this pass gives each such call a compiler-generated
-// definition instead: a function with the same C ABI, specialized to the call's
-// `kind`, whose body is an MLIR vector loop of the level's f32 width plus a
-// scalar tail. LLVM then compiles it for that level (llc -mcpu=<level>), so the
-// same Tile kernel runs on hosts without AVX-512 -- one lowering path, the
-// level an attribute (Decision #19 amended, #31).
+// definition instead: a function with the same C ABI, specialized to the
+// call's `kind`, whose body is an MLIR vector loop plus a scalar tail. The
+// lane count is the level's register width over the kernel's widest element
+// (16/16/32/64 bytes for x86-64/-v2/-v3/-v4). LLVM then compiles it for that
+// level (llc -mcpu=<level>), so the same Tile kernel runs on hosts without
+// AVX-512 -- one lowering path, the level an attribute (Decision #19
+// amended, #31).
 //
 // The `tessera_x86.abi_call` marker of each rewritten call records
 // abi = "tessera_x86_generated" and the level, so the arbiter (Decision #28)
@@ -17,7 +20,9 @@
 // tests/unit/test_x86_generated_elementwise.py). One known difference: the C
 // kernel computes `mod` with a fused multiply-add in its 16-lane body but an
 // unfused expression in its scalar tail; the generated kernel fuses
-// everywhere, so it matches the C kernel's body, not its tail.
+// everywhere, so it matches the C kernel's body, not its tail. Families whose
+// C kernels use polynomial approximations (transcendental, pow, silu_mul) are
+// not generated here: their contract is an error budget, not bit equality.
 //
 // `tessera-x86-generated-to-llvm` keeps only the generated functions and
 // lowers them to the LLVM dialect for translation.
@@ -39,78 +44,148 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/TypeUtilities.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Pass/PassRegistry.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSwitch.h"
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 
 using namespace mlir;
 
 namespace {
 
-constexpr llvm::StringLiteral kUnarySymbol = "tessera_x86_avx512_unary_f32";
-constexpr llvm::StringLiteral kBinarySymbol = "tessera_x86_avx512_binary_f32";
 constexpr llvm::StringLiteral kGeneratedAttr = "tessera_x86.generated";
 constexpr llvm::StringLiteral kLevelAttr = "tessera_x86.level";
 
-/// f32 lanes per vector register at each named level: SSE (x86-64, -v2),
-/// AVX2 (-v3), AVX-512 (-v4).
-std::optional<int64_t> levelWidth(StringRef level) {
+/// Vector register bytes at each named level: SSE (x86-64, -v2), AVX2 (-v3),
+/// AVX-512 (-v4). A kernel's lane count is this over its widest element.
+std::optional<int64_t> levelRegisterBytes(StringRef level) {
   return llvm::StringSwitch<std::optional<int64_t>>(level)
-      .Case("x86-64", 4)
-      .Case("x86-64-v2", 4)
-      .Case("x86-64-v3", 8)
-      .Case("x86-64-v4", 16)
+      .Case("x86-64", 16)
+      .Case("x86-64-v2", 16)
+      .Case("x86-64-v3", 32)
+      .Case("x86-64-v4", 64)
       .Default(std::nullopt);
 }
 
-// Kind numbering is the C ABI's (TileToX86Pass / avx512_{unary,binary}_f32).
-std::optional<StringRef> unaryKind(int64_t kind) {
-  switch (kind) {
-  case 0: return StringRef("sqrt");
-  case 1: return StringRef("rsqrt");
-  case 2: return StringRef("reciprocal");
-  case 3: return StringRef("abs");
-  case 5: return StringRef("sign");
-  case 6: return StringRef("floor");
-  case 7: return StringRef("ceil");
-  case 8: return StringRef("trunc");
-  case 9: return StringRef("round");
-  default: return std::nullopt;
-  }
+/// The C ABI a hand-written kernel exposes (TileToX86Pass emits these calls).
+enum class Abi {
+  Unary,  // (x: ptr, n: i64, out: ptr, kind: i32)
+  Binary, // (a: ptr, b: ptr, n: i64, out: ptr, kind: i32); b may be null
+  Where,  // (cond: ptr, a: ptr, b: ptr, n: i64, out: ptr)
+};
+
+enum class Elem { F32, I8, I32 };
+
+/// One hand-written elementwise kernel this pass can replace. Kind numbering
+/// is the C ABI's (TileToX86Pass / avx512_<family>_<suffix>.cpp).
+struct Family {
+  StringRef symbol;
+  StringRef name;   // family name in the generated symbol
+  StringRef suffix; // storage suffix in the generated symbol
+  Abi abi;
+  Elem in;
+  Elem out;
+  ArrayRef<StringRef> kinds; // index = kind number; "" = no such kind
+};
+
+const StringRef kUnaryKinds[] = {"sqrt", "rsqrt", "reciprocal", "abs", "",
+                                 "sign", "floor", "ceil",       "trunc", "round"};
+const StringRef kBinaryKinds[] = {"sub", "div", "maximum", "minimum",
+                                  "add", "mul", "mod",     "floor_div"};
+const StringRef kPredicateKinds[] = {"isnan", "isinf", "isfinite"};
+const StringRef kCompareKinds[] = {"eq", "ne", "lt", "le", "gt", "ge"};
+const StringRef kLogicalKinds[] = {"and", "or", "xor", "not"};
+const StringRef kBitwiseKinds[] = {"and", "or", "xor", "not", "popcount"};
+const StringRef kWhereKinds[] = {"where"};
+
+const Family kFamilies[] = {
+    {"tessera_x86_avx512_unary_f32", "unary", "f32", Abi::Unary, Elem::F32,
+     Elem::F32, kUnaryKinds},
+    {"tessera_x86_avx512_binary_f32", "binary", "f32", Abi::Binary, Elem::F32,
+     Elem::F32, kBinaryKinds},
+    {"tessera_x86_avx512_predicate_f32", "predicate", "f32", Abi::Unary,
+     Elem::F32, Elem::I8, kPredicateKinds},
+    {"tessera_x86_avx512_compare_f32", "compare", "f32", Abi::Binary, Elem::F32,
+     Elem::I8, kCompareKinds},
+    {"tessera_x86_avx512_logical_i8", "logical", "i8", Abi::Binary, Elem::I8,
+     Elem::I8, kLogicalKinds},
+    {"tessera_x86_avx512_bitwise_i32", "bitwise", "i32", Abi::Binary, Elem::I32,
+     Elem::I32, kBitwiseKinds},
+    {"tessera_x86_avx512_where_f32", "where", "f32", Abi::Where, Elem::F32,
+     Elem::F32, kWhereKinds},
+};
+
+const Family *familyFor(StringRef symbol) {
+  for (const Family &family : kFamilies)
+    if (family.symbol == symbol)
+      return &family;
+  return nullptr;
 }
 
-std::optional<StringRef> binaryKind(int64_t kind) {
-  switch (kind) {
-  case 0: return StringRef("sub");
-  case 1: return StringRef("div");
-  case 2: return StringRef("maximum");
-  case 3: return StringRef("minimum");
-  case 4: return StringRef("add");
-  case 5: return StringRef("mul");
-  case 6: return StringRef("mod");
-  case 7: return StringRef("floor_div");
-  default: return std::nullopt;
+Type elemType(MLIRContext *ctx, Elem elem) {
+  switch (elem) {
+  case Elem::F32: return Float32Type::get(ctx);
+  case Elem::I8: return IntegerType::get(ctx, 8);
+  case Elem::I32: return IntegerType::get(ctx, 32);
   }
+  llvm_unreachable("elem");
 }
 
-/// A float constant of `type` (f32 or a vector of f32).
-Value floatConstant(OpBuilder &b, Location loc, Type type, double value) {
+int64_t elemBytes(Elem elem) { return elem == Elem::I8 ? 1 : 4; }
+
+/// Kinds of a binary-ABI family that read only `a` (the C kernel is passed a
+/// null `b` for them and must not load it).
+bool readsOnlyA(const Family &family, StringRef kind) {
+  return (family.name == "logical" && kind == "not") ||
+         (family.name == "bitwise" && (kind == "not" || kind == "popcount"));
+}
+
+/// `type` with the element type of `scalar`, keeping any vector shape.
+Type like(Type type, Type scalar) {
   if (auto vec = dyn_cast<VectorType>(type))
-    return b.create<arith::ConstantOp>(
-        loc, vec, DenseElementsAttr::get(vec, b.getF32FloatAttr(value)));
-  return b.create<arith::ConstantOp>(loc, type, b.getF32FloatAttr(value));
+    return VectorType::get(vec.getShape(), scalar);
+  return scalar;
 }
 
-/// The elementwise operation, on f32 or on a vector of f32. No fast-math
-/// flags: the result must equal the C kernel's IEEE result.
-Value emitOp(OpBuilder &b, Location loc, bool binary, StringRef kind,
-             Type type, Value x, Value y) {
-  if (!binary) {
+/// A splat constant of `type` (a scalar or a vector type).
+Value constant(OpBuilder &b, Location loc, Type type, Attribute scalar) {
+  if (auto vec = dyn_cast<VectorType>(type))
+    return b.create<arith::ConstantOp>(loc, vec, DenseElementsAttr::get(vec, scalar));
+  return b.create<arith::ConstantOp>(loc, type, cast<TypedAttr>(scalar));
+}
+
+Value floatConstant(OpBuilder &b, Location loc, Type type, double value) {
+  return constant(b, loc, type, b.getF32FloatAttr(value));
+}
+
+Value intConstant(OpBuilder &b, Location loc, Type type, int64_t value) {
+  Type scalar = getElementTypeOrSelf(type);
+  return constant(b, loc, type, b.getIntegerAttr(scalar, value));
+}
+
+/// i1 (or a vector of i1) -> 0/1 bytes, the C kernels' bool storage.
+Value toByte(OpBuilder &b, Location loc, Value predicate) {
+  return b.create<arith::ExtUIOp>(
+      loc, like(predicate.getType(), b.getIntegerType(8)), predicate);
+}
+
+/// The operation on scalars or vectors. `type` is the f32-or-vector type of
+/// the f32 operands where there are any. No fast-math flags: results must
+/// equal the C kernels' IEEE results.
+Value emitOp(OpBuilder &b, Location loc, const Family &family, StringRef kind,
+             ArrayRef<Value> in) {
+  StringRef name = family.name;
+  Value x = in[0];
+  Value y = in.size() > 1 ? in[1] : Value();
+  Type type = x.getType();
+  if (name == "unary") {
     if (kind == "sqrt") return b.create<math::SqrtOp>(loc, x);
     if (kind == "rsqrt")
       return b.create<arith::DivFOp>(loc, floatConstant(b, loc, type, 1.0),
@@ -134,29 +209,86 @@ Value emitOp(OpBuilder &b, Location loc, bool binary, StringRef kind,
     if (kind == "round") return b.create<math::RoundEvenOp>(loc, x);
     return {};
   }
-  if (kind == "sub") return b.create<arith::SubFOp>(loc, x, y);
-  if (kind == "div") return b.create<arith::DivFOp>(loc, x, y);
-  if (kind == "add") return b.create<arith::AddFOp>(loc, x, y);
-  if (kind == "mul") return b.create<arith::MulFOp>(loc, x, y);
-  // IEEE-754-2019 maximum/minimum: NaN propagates, -0.0 < +0.0 -- the C
-  // kernels' fleet contract (2026-08-23).
-  if (kind == "maximum") return b.create<arith::MaximumFOp>(loc, x, y);
-  if (kind == "minimum") return b.create<arith::MinimumFOp>(loc, x, y);
-  if (kind == "floor_div")
-    return b.create<math::FloorOp>(loc, b.create<arith::DivFOp>(loc, x, y));
-  if (kind == "mod") {
-    // a - floor(a/b)*b, fused as the C kernel's vector body computes it.
-    Value q = b.create<math::FloorOp>(loc, b.create<arith::DivFOp>(loc, x, y));
-    return b.create<math::FmaOp>(loc, b.create<arith::NegFOp>(loc, q), y, x);
+  if (name == "binary") {
+    if (kind == "sub") return b.create<arith::SubFOp>(loc, x, y);
+    if (kind == "div") return b.create<arith::DivFOp>(loc, x, y);
+    if (kind == "add") return b.create<arith::AddFOp>(loc, x, y);
+    if (kind == "mul") return b.create<arith::MulFOp>(loc, x, y);
+    // IEEE-754-2019 maximum/minimum: NaN propagates, -0.0 < +0.0 -- the C
+    // kernels' fleet contract (2026-08-23).
+    if (kind == "maximum") return b.create<arith::MaximumFOp>(loc, x, y);
+    if (kind == "minimum") return b.create<arith::MinimumFOp>(loc, x, y);
+    if (kind == "floor_div")
+      return b.create<math::FloorOp>(loc, b.create<arith::DivFOp>(loc, x, y));
+    if (kind == "mod") {
+      // a - floor(a/b)*b, fused as the C kernel's vector body computes it.
+      Value q = b.create<math::FloorOp>(loc, b.create<arith::DivFOp>(loc, x, y));
+      return b.create<math::FmaOp>(loc, b.create<arith::NegFOp>(loc, q), y, x);
+    }
+    return {};
+  }
+  if (name == "predicate") {
+    using P = arith::CmpFPredicate;
+    if (kind == "isnan")
+      return toByte(b, loc, b.create<arith::CmpFOp>(loc, P::UNO, x, x));
+    Value magnitude = b.create<math::AbsFOp>(loc, x);
+    Value inf = constant(b, loc, type,
+                         b.getF32FloatAttr(std::numeric_limits<float>::infinity()));
+    // |x| == inf; |x| < inf (ordered, so NaN is not finite).
+    P predicate = kind == "isinf" ? P::OEQ : P::OLT;
+    if (kind != "isinf" && kind != "isfinite") return {};
+    return toByte(b, loc, b.create<arith::CmpFOp>(loc, predicate, magnitude, inf));
+  }
+  if (name == "compare") {
+    // The C kernel's predicates: ordered, except `ne` (NaN != x is true).
+    std::optional<arith::CmpFPredicate> predicate =
+        llvm::StringSwitch<std::optional<arith::CmpFPredicate>>(kind)
+            .Case("eq", arith::CmpFPredicate::OEQ)
+            .Case("ne", arith::CmpFPredicate::UNE)
+            .Case("lt", arith::CmpFPredicate::OLT)
+            .Case("le", arith::CmpFPredicate::OLE)
+            .Case("gt", arith::CmpFPredicate::OGT)
+            .Case("ge", arith::CmpFPredicate::OGE)
+            .Default(std::nullopt);
+    if (!predicate) return {};
+    return toByte(b, loc, b.create<arith::CmpFOp>(loc, *predicate, x, y));
+  }
+  if (name == "logical") {
+    // Any nonzero byte is true; the result is 0/1.
+    Value zero = intConstant(b, loc, type, 0);
+    using P = arith::CmpIPredicate;
+    if (kind == "not")
+      return toByte(b, loc, b.create<arith::CmpIOp>(loc, P::eq, x, zero));
+    Value tx = b.create<arith::CmpIOp>(loc, P::ne, x, zero);
+    Value ty = b.create<arith::CmpIOp>(loc, P::ne, y, zero);
+    if (kind == "and") return toByte(b, loc, b.create<arith::AndIOp>(loc, tx, ty));
+    if (kind == "or") return toByte(b, loc, b.create<arith::OrIOp>(loc, tx, ty));
+    if (kind == "xor") return toByte(b, loc, b.create<arith::XOrIOp>(loc, tx, ty));
+    return {};
+  }
+  if (name == "bitwise") {
+    if (kind == "and") return b.create<arith::AndIOp>(loc, x, y);
+    if (kind == "or") return b.create<arith::OrIOp>(loc, x, y);
+    if (kind == "xor") return b.create<arith::XOrIOp>(loc, x, y);
+    if (kind == "not")
+      return b.create<arith::XOrIOp>(loc, x, intConstant(b, loc, type, -1));
+    if (kind == "popcount") return b.create<math::CtPopOp>(loc, x);
+    return {};
+  }
+  if (name == "where") {
+    // in = (cond: i8, a: f32, b: f32); any nonzero byte selects `a`.
+    Value cond = b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ne, in[0],
+                                         intConstant(b, loc, in[0].getType(), 0));
+    return b.create<arith::SelectOp>(loc, cond, in[1], in[2]);
   }
   return {};
 }
 
-/// Define `name` with the C ABI of the unary or binary kernel:
-///   unary  (x: ptr, n: i64, out: ptr, kind: i32)
-///   binary (a: ptr, b: ptr, n: i64, out: ptr, kind: i32)
-/// `kind` is part of the ABI and ignored: the body is specialized to `kind`.
-func::FuncOp defineKernel(ModuleOp module, StringRef name, bool binary,
+/// Define `name` with `family`'s C ABI, specialized to `kind`: a vector loop
+/// of `width` lanes and a scalar tail. A `kind` argument, where the ABI has
+/// one, is ignored -- the body is already specialized. Null if emitOp has no
+/// definition for `kind`.
+func::FuncOp defineKernel(ModuleOp module, StringRef name, const Family &family,
                           StringRef kind, StringRef level, int64_t width) {
   MLIRContext *ctx = module.getContext();
   Location loc = module.getLoc();
@@ -165,43 +297,78 @@ func::FuncOp defineKernel(ModuleOp module, StringRef name, bool binary,
   Type ptr = LLVM::LLVMPointerType::get(ctx);
   Type i64 = b.getI64Type();
   Type i32 = b.getI32Type();
-  Type f32 = b.getF32Type();
-  SmallVector<Type> args = binary ? SmallVector<Type>{ptr, ptr, i64, ptr, i32}
-                                  : SmallVector<Type>{ptr, i64, ptr, i32};
+  SmallVector<Type> args;
+  switch (family.abi) {
+  case Abi::Unary: args = {ptr, i64, ptr, i32}; break;
+  case Abi::Binary: args = {ptr, ptr, i64, ptr, i32}; break;
+  case Abi::Where: args = {ptr, ptr, ptr, i64, ptr}; break;
+  }
   auto fn = b.create<func::FuncOp>(loc, name, FunctionType::get(ctx, args, {}));
   fn->setAttr(kGeneratedAttr, b.getUnitAttr());
   fn->setAttr(kLevelAttr, b.getStringAttr(level));
   Block *entry = fn.addEntryBlock();
   b.setInsertionPointToStart(entry);
 
-  Value inA = entry->getArgument(0);
-  Value inB = binary ? entry->getArgument(1) : Value();
-  Value n = entry->getArgument(binary ? 2 : 1);
-  Value out = entry->getArgument(binary ? 3 : 2);
+  // (pointer, element type) of each input the kernel reads.
+  SmallVector<std::pair<Value, Type>> inputs;
+  Value n, out;
+  Type inElem = elemType(ctx, family.in);
+  switch (family.abi) {
+  case Abi::Unary:
+    inputs = {{entry->getArgument(0), inElem}};
+    n = entry->getArgument(1);
+    out = entry->getArgument(2);
+    break;
+  case Abi::Binary:
+    inputs = {{entry->getArgument(0), inElem}};
+    if (!readsOnlyA(family, kind))
+      inputs.push_back({entry->getArgument(1), inElem});
+    n = entry->getArgument(2);
+    out = entry->getArgument(3);
+    break;
+  case Abi::Where:
+    inputs = {{entry->getArgument(0), b.getIntegerType(8)},
+              {entry->getArgument(1), inElem},
+              {entry->getArgument(2), inElem}};
+    n = entry->getArgument(3);
+    out = entry->getArgument(4);
+    break;
+  }
+  Type outElem = elemType(ctx, family.out);
 
   Value zero = b.create<arith::ConstantIntOp>(loc, 0, 64);
   Value one = b.create<arith::ConstantIntOp>(loc, 1, 64);
   Value step = b.create<arith::ConstantIntOp>(loc, width, 64);
   Value bulk = b.create<arith::SubIOp>(loc, n, b.create<arith::RemSIOp>(loc, n, step));
 
-  // Body over `[lo, hi)` in steps of `stride`, on values of `type`.
-  auto loop = [&](Value lo, Value hi, Value stride, Type type) {
+  // Body over `[lo, hi)` in steps of `stride`, `lanes` elements at a time
+  // (0 = scalar).
+  auto loop = [&](Value lo, Value hi, Value stride, int64_t lanes) -> bool {
     auto forOp = b.create<scf::ForOp>(loc, lo, hi, stride);
     OpBuilder::InsertionGuard guard(b);
     b.setInsertionPointToStart(forOp.getBody());
     Value i = forOp.getInductionVar();
-    auto load = [&](Value base) -> Value {
-      Value address = b.create<LLVM::GEPOp>(loc, ptr, f32, base, ValueRange{i});
-      return b.create<LLVM::LoadOp>(loc, type, address, /*alignment=*/4);
+    auto shaped = [&](Type scalar) -> Type {
+      return lanes ? Type(VectorType::get({lanes}, scalar)) : scalar;
     };
-    Value x = load(inA);
-    Value y = binary ? load(inB) : Value();
-    Value result = emitOp(b, loc, binary, kind, type, x, y);
-    Value address = b.create<LLVM::GEPOp>(loc, ptr, f32, out, ValueRange{i});
-    b.create<LLVM::StoreOp>(loc, result, address, /*alignment=*/4);
+    SmallVector<Value> values;
+    for (auto [base, elem] : inputs) {
+      Value address = b.create<LLVM::GEPOp>(loc, ptr, elem, base, ValueRange{i});
+      values.push_back(b.create<LLVM::LoadOp>(loc, shaped(elem), address,
+                                              /*alignment=*/elem.getIntOrFloatBitWidth() / 8));
+    }
+    Value result = emitOp(b, loc, family, kind, values);
+    if (!result)
+      return false;
+    Value address = b.create<LLVM::GEPOp>(loc, ptr, outElem, out, ValueRange{i});
+    b.create<LLVM::StoreOp>(loc, result, address,
+                            /*alignment=*/outElem.getIntOrFloatBitWidth() / 8);
+    return true;
   };
-  loop(zero, bulk, step, VectorType::get({width}, f32));
-  loop(bulk, n, one, f32);
+  if (!loop(zero, bulk, step, width) || !loop(bulk, n, one, 0)) {
+    fn.erase();
+    return nullptr;
+  }
   b.create<func::ReturnOp>(loc);
   return fn;
 }
@@ -223,7 +390,8 @@ struct X86GenerateElementwisePass
 
   StringRef getArgument() const final { return "tessera-x86-generate-elementwise"; }
   StringRef getDescription() const final {
-    return "Give x86 unary/binary f32 kernel calls generated definitions at a "
+    return "Give x86 elementwise kernel calls (unary, binary, predicate, "
+           "compare, logical, bitwise, where) generated definitions at a "
            "declared x86-64 level";
   }
   void getDependentDialects(DialectRegistry &registry) const override {
@@ -233,8 +401,8 @@ struct X86GenerateElementwisePass
 
   void runOnOperation() override {
     ModuleOp module = getOperation();
-    std::optional<int64_t> width = levelWidth(levelOpt);
-    if (!width) {
+    std::optional<int64_t> registerBytes = levelRegisterBytes(levelOpt);
+    if (!registerBytes) {
       module.emitError("tessera-x86-generate-elementwise: level '")
           << levelOpt << "' is not x86-64, x86-64-v2, x86-64-v3 or x86-64-v4";
       return signalPassFailure();
@@ -242,39 +410,56 @@ struct X86GenerateElementwisePass
     std::string levelTag = levelOpt;
     std::replace(levelTag.begin(), levelTag.end(), '-', '_');
 
-    SmallVector<func::CallOp> calls;
+    SmallVector<std::pair<func::CallOp, const Family *>> calls;
     module.walk([&](func::CallOp call) {
-      if (call.getCallee() == kUnarySymbol || call.getCallee() == kBinarySymbol)
-        calls.push_back(call);
+      if (const Family *family = familyFor(call.getCallee()))
+        calls.push_back({call, family});
     });
     if (calls.empty()) {
-      module.emitError("tessera-x86-generate-elementwise found no x86 unary or "
-                       "binary f32 kernel call to generate");
+      module.emitError("tessera-x86-generate-elementwise found no x86 elementwise "
+                       "kernel call it generates (unary, binary, predicate, "
+                       "compare, logical, bitwise, where)");
       return signalPassFailure();
     }
 
     llvm::StringMap<func::FuncOp> defined;
-    for (func::CallOp call : calls) {
-      bool binary = call.getCallee() == kBinarySymbol;
-      Value kindValue = call.getOperands().back();
-      auto kindConst = kindValue.getDefiningOp<arith::ConstantIntOp>();
-      if (!kindConst) {
-        call.emitError("generated x86 elementwise kernel needs a constant kind");
-        return signalPassFailure();
+    llvm::SmallSetVector<StringRef, 4> replaced;
+    for (auto [call, family] : calls) {
+      StringRef kind = "where";
+      if (family->abi != Abi::Where) {
+        Value kindValue = call.getOperands().back();
+        auto kindConst = kindValue.getDefiningOp<arith::ConstantIntOp>();
+        if (!kindConst) {
+          call.emitError("generated x86 elementwise kernel needs a constant kind");
+          return signalPassFailure();
+        }
+        int64_t number = kindConst.value();
+        kind = number >= 0 && number < static_cast<int64_t>(family->kinds.size())
+                   ? family->kinds[number]
+                   : StringRef();
+        if (kind.empty()) {
+          call.emitError("generated x86 elementwise kernel has no definition for ")
+              << family->name << " kind " << number;
+          return signalPassFailure();
+        }
       }
-      int64_t kindNumber = kindConst.value();
-      std::optional<StringRef> kind =
-          binary ? binaryKind(kindNumber) : unaryKind(kindNumber);
-      if (!kind) {
-        call.emitError("generated x86 elementwise kernel has no definition for ")
-            << (binary ? "binary" : "unary") << " kind " << kindNumber;
-        return signalPassFailure();
+      int64_t widest = std::max(elemBytes(family->in), elemBytes(family->out));
+      int64_t width = *registerBytes / widest;
+      std::string name =
+          family->abi == Abi::Where
+              ? ("tessera_x86_gen_" + levelTag + "_where_" + family->suffix).str()
+              : ("tessera_x86_gen_" + levelTag + "_" + family->name + "_" + kind +
+                 "_" + family->suffix).str();
+      if (!defined.count(name)) {
+        func::FuncOp fn = defineKernel(module, name, *family, kind, levelOpt, width);
+        if (!fn) {
+          call.emitError("generated x86 elementwise kernel has no definition for ")
+              << family->name << " kind " << kind;
+          return signalPassFailure();
+        }
+        defined[name] = fn;
       }
-      std::string name = ("tessera_x86_gen_" + levelTag + "_" +
-                          (binary ? "binary_" : "unary_") + *kind + "_f32").str();
-      if (!defined.count(name))
-        defined[name] = defineKernel(module, name, binary, *kind, levelOpt, *width);
-      StringRef original = call.getCallee();
+      StringRef original = family->symbol;
       // Retarget the shim marker for this call, if present just before it.
       if (Operation *prev = call->getPrevNode()) {
         if (prev->getName().getStringRef() == "tessera_x86.abi_call") {
@@ -288,10 +473,11 @@ struct X86GenerateElementwisePass
         }
       }
       call.setCallee(name);
+      replaced.insert(original);
     }
 
     // Drop the now-unused shim declarations.
-    for (StringRef shim : {StringRef(kUnarySymbol), StringRef(kBinarySymbol)}) {
+    for (StringRef shim : replaced) {
       auto decl = module.lookupSymbol<func::FuncOp>(shim);
       if (decl && decl.isExternal() &&
           SymbolTable::symbolKnownUseEmpty(decl, module))

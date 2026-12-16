@@ -297,7 +297,7 @@ def evaluate_native_ann(pair: NativeANNPair, samples, *, input_bound: float,
         raise ValueError('ANN absolute budget must be finite and nonnegative')
     before, after = pair.validate()
     program_bounds = _affine_error_bounds(pair, input_bound)
-    bound = sum(program_bounds)
+    bound = sum(program_bounds, Fraction(0))
     def verdict(jit_digest, observed, admitted, reason):
         return ANNAdmission(pair.digest, jit_digest, input_bound, absolute_budget,
                             bound, observed, admitted, reason)

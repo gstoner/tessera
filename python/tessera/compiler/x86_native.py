@@ -387,8 +387,8 @@ def generated_level_refusal(module: GraphIRModule, level: str) -> str | None:
     """Why ``module`` cannot be packaged as generated code at x86-64 *level*.
 
     X86-ISA-TIER-1 V2: the canonical selector consults this when a caller
-    declares ``x86_level``. It admits elementwise unary/binary f32, the
-    families with a generated kernel, and then requires this host to run that
+    declares ``x86_level``. It admits the elementwise subfamilies with a
+    generated kernel (``_GENERATED_ELEMENTWISE``), and then requires this host to run that
     level and the LLVM tools to build it. None means the request is admitted.
     """
     from . import native_x86_kernel
@@ -396,7 +396,7 @@ def generated_level_refusal(module: GraphIRModule, level: str) -> str | None:
     if level not in X86_GENERATED_LEVELS:
         return f"unknown x86 level {level!r}; expected one of {', '.join(X86_GENERATED_LEVELS)}"
     kind = native_package_kind(module)
-    covered = "x86 generated kernels at a declared level cover elementwise unary/binary f32 only"
+    covered = _GENERATED_COVERAGE
     if kind != "elementwise":
         return f"{covered}, not {kind or 'a module with no x86 native contract'}"
     if not supports_elementwise(module):
@@ -425,8 +425,7 @@ def package_native(
     kind = native_package_kind(module)
     if level is not None:
         if kind != "elementwise":
-            raise ValueError(
-                f"x86 generated kernels at a declared level do not cover {kind}")
+            raise ValueError(f"{_GENERATED_COVERAGE}, not {kind}")
         return package_elementwise(module, pipeline_name=pipeline_name, level=level)
     if kind == "softmax":
         return package_softmax(module, pipeline_name=pipeline_name)
@@ -917,7 +916,17 @@ def supports_promoted_elementwise(module: GraphIRModule) -> bool:
 
 
 _GENERATED_LLVM_TOOLS = ("mlir-translate", "llc", "ld.lld")
-_GENERATED_ELEMENTWISE = frozenset({"unary", "binary"})
+# Elementwise subfamilies with a generated kernel (X86GenerateElementwisePass):
+# the bit-exact ones. transcendental and binary_math (pow, silu_mul) use
+# polynomial approximations in the C kernels; their contract is an error
+# budget, so they need their own differential before joining.
+_GENERATED_ELEMENTWISE = frozenset({
+    "unary", "binary", "predicate", "compare", "logical", "bitwise", "where",
+})
+_GENERATED_COVERAGE = (
+    "x86 generated kernels at a declared level cover elementwise "
+    "unary, binary, predicate, compare, logical, bitwise and where"
+)
 _GENERATED_PAYLOAD_CACHE: OrderedDict[tuple[object, ...], tuple[str, bytes, str, str, str]] = OrderedDict()
 _GENERATED_PAYLOAD_CACHE_LIMIT = 64
 _GENERATED_PAYLOAD_LOCK = RLock()
@@ -1194,8 +1203,8 @@ def package_scheduled_kernel(
     """Package a replayed Schedule/Tile artifact with the verified unary cache.
 
     *level* (X86-ISA-TIER-1 V2) generates the kernel for that x86-64 level
-    instead of calling the prebuilt AVX-512 image; elementwise unary/binary
-    only, refused otherwise.
+    instead of calling the prebuilt AVX-512 image; only the elementwise
+    subfamilies in ``_GENERATED_ELEMENTWISE`` accept one.
     """
     artifact.validate()
     if artifact.record:
@@ -1554,10 +1563,7 @@ def _package_x86_kernel(
     if level is not None:
         # X86-ISA-TIER-1 V2: same Tile kernel, same C ABI, generated for level.
         if family != "elementwise" or sub not in _GENERATED_ELEMENTWISE:
-            raise ValueError(
-                f"x86 generated kernels at a declared level cover elementwise unary/binary "
-                f"only, not {family}/{sub}"
-            )
+            raise ValueError(f"{_GENERATED_COVERAGE}, not {family}/{sub}")
         target_ir, payload, compiler, toolchain, symbol = _lower_generated(artifact.tile_ir, level)
         architecture = level
         geometry = f"x86_{level.replace('-', '_')}_flat"

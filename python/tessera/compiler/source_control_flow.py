@@ -10,6 +10,7 @@ import inspect
 import math
 import textwrap
 from dataclasses import dataclass
+from typing import Any, cast
 
 
 class SourceControlFlowError(ValueError):
@@ -846,12 +847,12 @@ def recover_callable(fn, *, max_steps=None, state_groups=(),state_views=(),error
             for index in group:
                 view=next((row[1:] for row in normalized_views if row[0]==index),None)
                 if view is not None and view[0]=='rect':
-                    offsets,shape,strides=view[1:]
+                    offsets,shape,strides=cast(tuple[Any,Any,Any],view[1:])
                     root_shape=args[group[0]].shape
                     if tuple(args[index].shape)!=shape or any(len(v)!=len(root_shape) for v in (offsets,shape,strides)) or any(type(v) is not int for row in (offsets,shape,strides) for v in row) or any(o<0 or n<1 or st<1 or o+(n-1)*st>=r for o,n,st,r in zip(offsets,shape,strides,root_shape,strict=True)) or args[index].dtype!=args[group[0]].dtype:
                         raise SourceControlFlowError('rectangular state view escapes its typed root')
                 elif view is not None and not isinstance(view[0],int):
-                    coordinates,shape=view
+                    coordinates,shape=cast(tuple[Any,Any],view)
                     if tuple(args[index].shape)!=shape or len(shape)!=len(args[group[0]].shape) or len(coordinates)!=math.prod(shape) or not 1<=len(coordinates)<=256 or len(set(coordinates))!=len(coordinates) or any(len(c)!=len(shape) or any(type(v) is not int or not 0<=v<n for v,n in zip(c,args[group[0]].shape,strict=True)) for c in coordinates) or args[index].dtype!=args[group[0]].dtype:
                         raise SourceControlFlowError('state view escapes its typed containing input')
                 elif view is not None:

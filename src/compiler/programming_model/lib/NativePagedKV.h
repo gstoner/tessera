@@ -67,8 +67,8 @@ static FailureOr<NativePagedKV> pagedKVContract(Operation *graph) {
       builder.getNamedAttr("shape", dims), builder.getNamedAttr("bindings", names),
       builder.getNamedAttr("target", target), builder.getNamedAttr("arch", arch),
       builder.getNamedAttr("page_ownership", builder.getStringAttr("read_only_borrow")),
-      builder.getNamedAttr("table_bounds", builder.getStringAttr(member
-          ? "kernel_checked_status_word" : "runtime_checked_physical_page_indices")),
+      member ? builder.getNamedAttr("table_bounds", builder.getStringAttr("kernel_checked_status_word"))
+             : builder.getNamedAttr("table_bounds", builder.getStringAttr("runtime_checked_physical_page_indices")),
       builder.getNamedAttr("layout", builder.getStringAttr(strided ? "strided" : "row_major"))});
   if (member) {
     SmallVector<NamedAttribute> fields(contract.getValue());

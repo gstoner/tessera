@@ -121,6 +121,11 @@ def validate_effectful_frame(frame):
                     or not 0 <= operand["buffer"] < len(buffers)
                     or operand["access"] not in _ACCESS):
                 raise ValueError("effectful native frame operand differs")
+            role = buffers[operand["buffer"]]["role"]
+            allowed = {"read": {"input", "inout", "private", "output"}, "write": {"private", "output"},
+                       "readwrite": {"inout"}, "status": {"status"}}[operand["access"]]
+            if role not in allowed:
+                raise ValueError("effectful native frame operand access differs from its buffer role")
         if stage["operands"][-1]["access"] != "status":
             raise ValueError("each effectful member owns one trailing status word")
         scalars = _integers(stage["scalars"], limit=2**63)
@@ -655,9 +660,11 @@ class PreparedEffectfulFrame(PreparedNativeTensorFrame):
             descriptors, roles, len(specs), steps, len(steps), outputs, len(outputs), ct.byref(handle)))
         self.handle = handle.value
 
-    def __call__(self, roots, *, outputs=None):
+    def __call__(self, roots, *, output=None, outputs=None):
         """Run the frame; return the program results in source order."""
         self._owner()
+        if output is not None:
+            raise ValueError("an effectful native frame returns several results; pass outputs=")
         specs = self._frame["buffers"]
         if len(roots) != len(self._frame["roots"]):
             raise ValueError("native frame root count differs")

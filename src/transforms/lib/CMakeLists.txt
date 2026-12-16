@@ -17,6 +17,7 @@ add_library(TesseraPasses
   EffectAnnotationPass.cpp
   TilingPass.cpp
   TileToX86Pass.cpp
+  X86GenerateElementwisePass.cpp
 
   # Phase 0 production spine — Graph IR → upstream linalg
   # (docs/spec/PRODUCTION_COMPILER_PLAN.md).
@@ -156,6 +157,13 @@ target_link_libraries(TesseraPasses
     MLIRTensorDialect
     MLIRLinalgDialect
     MLIRMathDialect
+    # X86-ISA-TIER-1 V2 generated kernels -> LLVM dialect
+    MLIRArithToLLVM
+    MLIRControlFlowToLLVM
+    MLIRFuncToLLVM
+    MLIRMathToLLVM
+    MLIRReconcileUnrealizedCasts
+    MLIRSCFToControlFlow
     MLIRMemRefDialect
     MLIRBufferizationDialect
     MLIRBufferizationTransforms

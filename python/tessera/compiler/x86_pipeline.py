@@ -12,6 +12,7 @@ from enum import Enum
 
 
 EXECUTABLE_PIPELINE_SCHEMA_VERSION = "tessera.executable_pipeline.v1"
+X86_GENERATED_LEVELS = ("x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4")
 
 
 class X86InputLevel(str, Enum):
@@ -74,6 +75,10 @@ class X86ExecutablePipeline:
     input_level: X86InputLevel = X86InputLevel.TILE
     output_level: X86OutputLevel = X86OutputLevel.TARGET
     architecture: str = "x86_64_avx512"
+    # X86-ISA-TIER-1 V2: a named x86-64 level makes the pipeline generate the
+    # family's kernels (elementwise only) instead of calling the prebuilt
+    # AVX-512 shared object. Empty keeps the prebuilt image.
+    level: str = ""
 
     def __post_init__(self) -> None:
         if self.family not in FAMILY_PLUGINS:
@@ -91,6 +96,11 @@ class X86ExecutablePipeline:
                 "x86_64_base exposes only the proven softmax/reduction plugins"
             )
 
+        if self.level and self.level not in X86_GENERATED_LEVELS:
+            raise ValueError(f"unknown x86-64 level {self.level!r}")
+        if self.level and (self.family != "elementwise" or self.architecture != "x86_64_avx512"):
+            raise ValueError("generated kernels at a declared level exist only for the elementwise family")
+
     @property
     def plugin(self) -> X86FamilyPlugin:
         return FAMILY_PLUGINS[self.family]
@@ -99,6 +109,7 @@ class X86ExecutablePipeline:
         options = (
             f"family={self.family} input={self.input_level.value} "
             f"output={self.output_level.value} arch={self.architecture}"
+            + (f" level={self.level}" if self.level else "")
         )
         return f"builtin.module(tessera-x86-executable{{{options}}})"
 
@@ -108,6 +119,7 @@ class X86ExecutablePipeline:
             self.input_level.value,
             self.output_level.value,
             self.architecture,
+            self.level,
         )
 
 
@@ -118,4 +130,5 @@ __all__ = [
     "X86FamilyPlugin",
     "X86InputLevel",
     "X86OutputLevel",
+    "X86_GENERATED_LEVELS",
 ]

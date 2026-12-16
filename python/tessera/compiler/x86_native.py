@@ -30,7 +30,7 @@ from .scheduled_matmul import ScheduledMatmulArtifact
 from .scheduled_kernel import ScheduledKernelArtifact
 from .scheduled_attention import ScheduledAttentionArtifact
 from .scheduled_attention_backward import ScheduledAttentionBackwardArtifact
-from .x86_pipeline import X86ExecutablePipeline
+from .x86_pipeline import X86_GENERATED_LEVELS, X86ExecutablePipeline
 
 
 X86_SOFTMAX_F32_ABI = "tessera.x86.softmax.x_o_rows_k.f32.v1"
@@ -227,11 +227,38 @@ def _host_cpu_features() -> frozenset[str] | None:
         return None
 
 
+def _level_host_refusal(level: str) -> str | None:
+    """Why this host cannot run code generated for x86-64 *level*, or None."""
+    import platform
+
+    from .toolchain_identity import _X86_64_LEVELS, _normalized_machine
+
+    machine = _normalized_machine(platform.machine())
+    if machine != "x86_64":
+        return f"this host cannot run {level} code: it is {machine}, not x86_64"
+    required: frozenset[str] = frozenset()
+    for name, adds in _X86_64_LEVELS:
+        if X86_GENERATED_LEVELS.index(name) > X86_GENERATED_LEVELS.index(level):
+            break
+        required |= adds
+    if not required:
+        return None
+    features = _host_cpu_features()
+    if features is None:
+        return f"this host cannot run {level} code: /proc/cpuinfo is unreadable"
+    missing = sorted(required - features)
+    if missing:
+        return f"this host cannot run {level} code: CPU lacks {', '.join(missing)}"
+    return None
+
+
 def _host_refusal(architecture: str) -> str | None:
     """Why this host cannot load an *architecture* image, or None if it can."""
 
     if architecture == X86_BASE_ARCHITECTURE:
         return None
+    if architecture in X86_GENERATED_LEVELS:
+        return _level_host_refusal(architecture)
     if architecture != X86_AVX512_ARCHITECTURE:
         return f"unsupported x86 native architecture {architecture!r}"
     features = _host_cpu_features()
@@ -275,6 +302,8 @@ def unavailable_reason_for_architecture(architecture: str) -> str | None:
 
     if refusal := _host_refusal(architecture):
         return refusal
+    if architecture in X86_GENERATED_LEVELS:
+        return _generated_tools_missing()
     if _tessera_opt() is None:
         return "tessera-opt is not built (no build/tools/tessera-opt/tessera-opt, TESSERA_OPT or TESSERA_BUILD_DIR)"
     if _library_path(architecture) is None:
@@ -850,6 +879,101 @@ def supports_promoted_elementwise(module: GraphIRModule) -> bool:
     return False
 
 
+_GENERATED_LLVM_TOOLS = ("mlir-translate", "llc", "ld.lld")
+_GENERATED_ELEMENTWISE = frozenset({"unary", "binary"})
+_GENERATED_PAYLOAD_CACHE: OrderedDict[tuple[object, ...], tuple[str, bytes, str, str, str]] = OrderedDict()
+_GENERATED_PAYLOAD_CACHE_LIMIT = 64
+_GENERATED_PAYLOAD_LOCK = RLock()
+
+
+def _generated_tools() -> dict[str, Path | None]:
+    from .llvm_tools import find_llvm_tool
+
+    return {"tessera-opt": _tessera_opt(), **{name: find_llvm_tool(name) for name in _GENERATED_LLVM_TOOLS}}
+
+
+def _generated_tools_missing() -> str | None:
+    """Why the generated-kernel route cannot compile here, or None."""
+    missing = [name for name, path in _generated_tools().items() if path is None]
+    if missing:
+        return (
+            "the generated x86 kernel route needs "
+            + ", ".join(missing)
+            + " (tessera-opt from the build; the others from LLVM 23)"
+        )
+    return None
+
+
+def _run_tool(argv: list[str], stdin: bytes | None = None) -> bytes:
+    result = subprocess.run(argv, input=stdin, capture_output=True, check=False, timeout=300)
+    if result.returncode:
+        raise RuntimeError(
+            f"{Path(argv[0]).name} failed: "
+            + (result.stderr.decode(errors="replace").strip() or str(result.returncode))
+        )
+    return result.stdout
+
+
+def _lower_generated(tile_ir: str, level: str) -> tuple[str, bytes, str, str, str]:
+    """Tile IR -> generated Target IR -> a shared object compiled for *level*.
+
+    X86-ISA-TIER-1 V2: ``tessera-x86-executable{level=...}`` gives the Target
+    IR's kernel call a compiler-generated definition; ``tessera-x86-generated-
+    to-llvm`` lowers it to the LLVM dialect; ``mlir-translate``, ``llc
+    -mcpu=<level>`` and ``ld.lld -shared`` produce the image. Returns
+    ``(target_ir, payload, compiler, toolchain, symbol)``.
+    """
+    if level not in X86_GENERATED_LEVELS:
+        raise ValueError(f"unknown x86-64 level {level!r}")
+    if missing := _generated_tools_missing():
+        raise RuntimeError(missing)
+    tools = cast(dict[str, Path], _generated_tools())
+    identity = tuple(_file_identity(path) for path in tools.values())
+    key = (tile_ir, level, identity)
+    with _GENERATED_PAYLOAD_LOCK:
+        if cached := _GENERATED_PAYLOAD_CACHE.get(key):
+            _GENERATED_PAYLOAD_CACHE.move_to_end(key)
+            return cached
+    from . import x86_compile_cache
+    import tempfile
+
+    tool = tools["tessera-opt"]
+    pipeline = X86ExecutablePipeline(family="elementwise", level=level)
+    try:
+        target_ir = x86_compile_cache.run(tool, tile_ir, f"--pass-pipeline={pipeline.pass_pipeline()}")
+    except RuntimeError as exc:
+        raise RuntimeError("x86 generated lowering failed: " + str(exc)) from exc
+    symbols = sorted(set(re.findall(r"call @(tessera_x86_gen_\w+)\(", target_ir)))
+    if len(symbols) != 1:
+        raise RuntimeError(f"x86 generated lowering must call one generated kernel, found {symbols}")
+    symbol = symbols[0]
+    llvm_dialect = x86_compile_cache.run(
+        tool, target_ir, "--pass-pipeline=builtin.module(tessera-x86-generated-to-llvm)"
+    )
+    llvm_ir = _run_tool([str(tools["mlir-translate"]), "--mlir-to-llvmir", "-"], llvm_dialect.encode())
+    with tempfile.TemporaryDirectory(prefix="tessera-x86-gen-") as scratch:
+        obj, shared = Path(scratch) / "kernel.o", Path(scratch) / "kernel.so"
+        _run_tool([
+            str(tools["llc"]), "-O3", "-mtriple=x86_64-unknown-linux-gnu", f"-mcpu={level}",
+            "-relocation-model=pic", "-filetype=obj", "-o", str(obj), "-",
+        ], llvm_ir)
+        _run_tool([str(tools["ld.lld"]), "-shared", "-o", str(shared), str(obj)])
+        payload_bytes = shared.read_bytes()
+    compiler = x86_compile_cache.version_fingerprint(tool)
+    llvm_versions = "|".join(
+        _run_tool([str(tools[name]), "--version"]).decode(errors="replace").strip()
+        for name in ("llc", "ld.lld")
+    )
+    toolchain = hashlib.sha256(f"{compiler}|{llvm_versions}|{level}".encode()).hexdigest()
+    result = (target_ir, payload_bytes, compiler, toolchain, symbol)
+    with _GENERATED_PAYLOAD_LOCK:
+        _GENERATED_PAYLOAD_CACHE[key] = result
+        _GENERATED_PAYLOAD_CACHE.move_to_end(key)
+        while len(_GENERATED_PAYLOAD_CACHE) > _GENERATED_PAYLOAD_CACHE_LIMIT:
+            _GENERATED_PAYLOAD_CACHE.popitem(last=False)
+    return result
+
+
 def _image(
     *, target_ir: str, payload: bytes, compiler: str, toolchain: str,
     pipeline_name: str, symbol: str, abi: str,
@@ -879,7 +1003,7 @@ def package_cohort2(module: GraphIRModule, *, pipeline_name: str) -> X86NativePa
         raise ValueError("x86 native cohort 2 requires one supported static f32 operation")
     return package_scheduled_kernel(
         scheduled_kernel.lower_scheduled_kernel(module, target="x86"),
-        pipeline_name=pipeline_name,
+        pipeline_name=pipeline_name, level=level,
     )
 
 
@@ -1028,11 +1152,19 @@ def package_scheduled_kernel(
     artifact: ScheduledKernelArtifact,
     *,
     pipeline_name: str,
+    level: str | None = None,
 ) -> X86NativePackage:
-    """Package a replayed Schedule/Tile artifact with the verified unary cache."""
+    """Package a replayed Schedule/Tile artifact with the verified unary cache.
+
+    *level* (X86-ISA-TIER-1 V2) generates the kernel for that x86-64 level
+    instead of calling the prebuilt AVX-512 image; elementwise unary/binary
+    only, refused otherwise.
+    """
     artifact.validate()
     if artifact.record:
-        return _package_x86_kernel(artifact, pipeline_name=pipeline_name)
+        return _package_x86_kernel(artifact, pipeline_name=pipeline_name, level=level)
+    if level is not None:
+        raise ValueError(f"x86 generated kernels at a declared level do not cover {artifact.family}")
     from .native_unary_contract import verify_unary_ancestry
 
     architecture = (
@@ -1240,7 +1372,9 @@ def _tile_kernel_attrs(tile_ir: str, op: str) -> dict[str, str]:
     return dict(re.findall(r'([\w.]+) = ("[^"]*"|true|false|-?\d+ : i64)', match[1]))
 
 
-def _package_x86_kernel(artifact: ScheduledKernelArtifact, *, pipeline_name: str) -> X86NativePackage:
+def _package_x86_kernel(
+    artifact: ScheduledKernelArtifact, *, pipeline_name: str, level: str | None = None,
+) -> X86NativePackage:
     """Package a replayed x86 elementwise / cohort-2 / breadth native contract.
 
     E2E-REAL-6 (2026-09-28). Every descriptor field comes from the contract
@@ -1379,10 +1513,23 @@ def _package_x86_kernel(artifact: ScheduledKernelArtifact, *, pipeline_name: str
             **({"kind": int(graph_scalars["Kind"]), "parameter": float(graph_scalars["Parameter"])}
                if kind == "pointwise_loss" else {}),
         }
-    target_ir, payload, compiler, toolchain = _lower(artifact.tile_ir, symbol, pipeline_family)
+    architecture = X86_AVX512_ARCHITECTURE
+    if level is not None:
+        # X86-ISA-TIER-1 V2: same Tile kernel, same C ABI, generated for level.
+        if family != "elementwise" or sub not in _GENERATED_ELEMENTWISE:
+            raise ValueError(
+                f"x86 generated kernels at a declared level cover elementwise unary/binary "
+                f"only, not {family}/{sub}"
+            )
+        target_ir, payload, compiler, toolchain, symbol = _lower_generated(artifact.tile_ir, level)
+        architecture = level
+        geometry = f"x86_{level.replace('-', '_')}_flat"
+        common = {**common, "codegen": "generated_llvm", "x86_level": level}
+    else:
+        target_ir, payload, compiler, toolchain = _lower(artifact.tile_ir, symbol, pipeline_family)
     image = _image(
         target_ir=target_ir, payload=payload, compiler=compiler, toolchain=toolchain,
-        pipeline_name=pipeline_name, symbol=symbol, abi=abi,
+        pipeline_name=pipeline_name, symbol=symbol, abi=abi, architecture=architecture,
     )
     descriptor = LaunchDescriptor(
         image_digest=image.image_digest, entry_symbol=symbol, abi_id=abi,
@@ -1608,7 +1755,9 @@ def package_attention(module: GraphIRModule, *, pipeline_name: str) -> X86Native
                                        pipeline_name=pipeline_name)
 
 
-def package_elementwise(module: GraphIRModule, *, pipeline_name: str) -> X86NativePackage:
+def package_elementwise(
+    module: GraphIRModule, *, pipeline_name: str, level: str | None = None,
+) -> X86NativePackage:
     """Compile an x86 elementwise op through native Schedule and Tile IR.
 
     E2E-REAL-6 (x86 elementwise family, 2026-09-28): no Python Tile
@@ -1627,7 +1776,7 @@ def package_elementwise(module: GraphIRModule, *, pipeline_name: str) -> X86Nati
         )
     return package_scheduled_kernel(
         scheduled_kernel.lower_scheduled_kernel(module, target="x86"),
-        pipeline_name=pipeline_name,
+        pipeline_name=pipeline_name, level=level,
     )
 
 

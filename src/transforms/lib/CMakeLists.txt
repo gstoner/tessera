@@ -162,6 +162,8 @@ target_link_libraries(TesseraPasses
     MLIRControlFlowToLLVM
     MLIRFuncToLLVM
     MLIRMathToLLVM
+    MLIRMathTransforms
+    MLIRVectorToLLVMPass
     MLIRReconcileUnrealizedCasts
     MLIRSCFToControlFlow
     MLIRMemRefDialect

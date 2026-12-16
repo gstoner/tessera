@@ -780,7 +780,9 @@ REGISTERED_PIPELINES: tuple[PipelineSpec, ...] = (
         name="tessera-x86-generated-to-llvm",
         passes=(
             "tessera-x86-keep-generated-kernels",
+            "tessera-x86-approximate-generated-math",
             "convert-scf-to-cf",
+            "convert-vector-to-llvm",
             "convert-math-to-llvm",
             "convert-arith-to-llvm",
             "convert-cf-to-llvm",
@@ -792,6 +794,7 @@ REGISTERED_PIPELINES: tuple[PipelineSpec, ...] = (
         verifier_passes=(),
         lit_fixtures=(
             "tests/tessera-ir/phase2/x86_generated_elementwise.mlir",
+            "tests/tessera-ir/phase2/x86_generated_approximated.mlir",
         ),
         phase="target",
         status="lit_verified",

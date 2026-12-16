@@ -48,7 +48,10 @@ options={"x86_level": level})` packages those families as generated code and
 refuses every other family with the reason. Also since 2026-12-16 the
 predicate, compare, logical, bitwise and where families are generated too
 (bit-exact against the C kernels on both Zen 5 boxes, against numpy on all
-three); the approximated elementwise families and the non-elementwise ones
+three); transcendental (not lgamma/digamma), pow and silu_mul followed the
+same day through MLIR's polynomial approximations, within the C kernels'
+atol/rtol 2e-5 budget at every level (worst 0.08 of it) and with no libm
+import except trig's guarded |x| > 8192 path. The non-elementwise families
 stay open (plan §5).
 Deferred work and the trigger for each are in the plan's §4; the v3 slices are
 in §5.

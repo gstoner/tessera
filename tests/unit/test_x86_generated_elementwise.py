@@ -1,7 +1,9 @@
 """X86-ISA-TIER-1 V2: x86 elementwise kernels generated at a declared level.
 
 Families: unary and binary f32 (2026-12-15); predicate, compare, logical,
-bitwise and where (2026-12-16) -- every exact elementwise C kernel.
+bitwise and where (2026-12-16) -- every exact elementwise C kernel -- and the
+approximated transcendental, pow and silu_mul (2026-12-16), whose contract is
+the C kernels' error budget (libm within atol/rtol 2e-5), not bit equality.
 
 The x86 Target IR calls hand-written AVX-512 C kernels. With a declared
 x86-64 level, ``tessera-x86-executable{level=...}`` gives the call a
@@ -220,14 +222,21 @@ def test_generated_images_use_the_level_registers(op_name: str, tmp_path) -> Non
     assert "zmm" in text["x86-64-v4"]
 
 
-def test_a_level_is_refused_for_an_approximated_family() -> None:
-    """transcendental's C kernels are polynomial approximations: an error
-    budget, not bit equality, so no generated kernel claims to match them."""
+@pytest.mark.parametrize("op_name", ["tessera.lgamma", "tessera.digamma"])
+def test_a_level_is_refused_for_a_kind_without_an_approximation(op_name: str) -> None:
+    """lgamma and digamma have no math op and no MLIR approximation; a
+    declared level refuses them rather than calling libm per element."""
+    from tessera.compiler.canonical_compile import canonical_compile
+
     if reason := _compiler_reason():
         pytest.skip(reason)
-    with pytest.raises(ValueError, match="not elementwise/transcendental"):
-        x86_native.package_elementwise(_module("tessera.exp", 8), pipeline_name=PIPELINE,
+    kind = op_name.removeprefix("tessera.")
+    with pytest.raises(ValueError, match=f"not transcendental/{kind}"):
+        x86_native.package_elementwise(_module(op_name, 8), pipeline_name=PIPELINE,
                                        level="x86-64-v3")
+    with pytest.raises(ValueError, match=f"not transcendental/{kind}"):
+        canonical_compile(_module(op_name, 8), target="x86",
+                          options={"x86_level": "x86-64-v3"}, enable_tool_validation=False)
 
 
 def test_unknown_level_is_refused() -> None:
@@ -262,7 +271,7 @@ def _softmax_module() -> GraphIRModule:
 def test_selector_refuses_a_family_without_generated_kernels() -> None:
     from tessera.compiler.canonical_compile import canonical_compile
 
-    with pytest.raises(ValueError, match="bitwise and where, not softmax"):
+    with pytest.raises(ValueError, match="pow and silu_mul, not softmax"):
         canonical_compile(_softmax_module(), target="x86", options={"x86_level": "x86-64-v3"},
                           enable_tool_validation=False)
 
@@ -542,3 +551,249 @@ def test_selector_packages_an_exact_family_at_each_host_level() -> None:
         assert result.launch_descriptor is not None
         got = _exact_run(result.to_runtime_artifact(), result.launch_descriptor, op_name, inputs)
         assert _exact_equal(got, want), level
+
+
+# ---------------------------------------------------------------------------
+# The approximated families: transcendental (minus lgamma/digamma), pow and
+# silu_mul. MLIR's polynomial approximations replace the math ops so they
+# vectorize at the level. The contract is the C kernels' own: numpy/libm
+# within atol/rtol 2e-5 on the domains the C kernels are validated on
+# (tests/unit/test_x86_transcendental_compiled.py), plus large trig
+# arguments, which the C kernel answers with libm (atol 1e-4).
+# ---------------------------------------------------------------------------
+
+BUDGET = 2e-5
+
+
+def _np_erf(x: np.ndarray) -> np.ndarray:
+    import math
+    return np.vectorize(math.erf, otypes=[np.float64])(x.astype(np.float64))
+
+
+def _sigmoid(x: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-x.astype(np.float64)))
+
+
+def _gelu(x: np.ndarray) -> np.ndarray:
+    x64 = x.astype(np.float64)
+    return 0.5 * x64 * (1.0 + np.tanh(np.sqrt(2.0 / np.pi) * (x64 + 0.044715 * x64 ** 3)))
+
+
+def _sampler(kind: str, lo: float, hi: float = 0.0, base: float = 0.0):
+    def draw(rng: np.random.Generator, n: int) -> np.ndarray:
+        if kind == "normal":
+            return (rng.standard_normal(n) * lo).astype(np.float32)
+        if kind == "pos":
+            return (rng.random(n) * lo + base).astype(np.float32)
+        return (rng.random(n) * (hi - lo) + lo).astype(np.float32)
+    return draw
+
+
+# op -> (float64 reference, sampler); domains as the C kernel's own tests.
+APPROX = {
+    "tessera.exp": (np.exp, _sampler("normal", 3)),
+    "tessera.log": (np.log, _sampler("pos", 50, base=1e-3)),
+    "tessera.tanh": (np.tanh, _sampler("normal", 4)),
+    "tessera.sigmoid": (_sigmoid, _sampler("normal", 6)),
+    "tessera.silu": (lambda x: x.astype(np.float64) * _sigmoid(x), _sampler("normal", 6)),
+    "tessera.gelu": (_gelu, _sampler("normal", 3)),
+    "tessera.erf": (_np_erf, _sampler("normal", 2)),
+    "tessera.softplus": (lambda x: np.logaddexp(0.0, x.astype(np.float64)), _sampler("normal", 8)),
+    "tessera.expm1": (np.expm1, _sampler("normal", 3)),
+    "tessera.log1p": (np.log1p, _sampler("pos", 50)),
+    "tessera.sin": (np.sin, _sampler("normal", 4)),
+    "tessera.cos": (np.cos, _sampler("normal", 4)),
+    "tessera.tan": (np.tan, _sampler("uniform", -1.3, 1.3)),
+    "tessera.sinh": (np.sinh, _sampler("normal", 4)),
+    "tessera.cosh": (np.cosh, _sampler("normal", 4)),
+    "tessera.asin": (np.arcsin, _sampler("uniform", -0.99, 0.99)),
+    "tessera.acos": (np.arccos, _sampler("uniform", -0.9, 0.9)),
+    "tessera.atan": (np.arctan, _sampler("normal", 20)),
+    "tessera.erfc": (lambda x: 1.0 - _np_erf(x), _sampler("normal", 2)),
+}
+PAIR = {
+    "tessera.pow": lambda a, b: np.power(a.astype(np.float64), b.astype(np.float64)),
+    "tessera.silu_mul": lambda a, b: a.astype(np.float64) * _sigmoid(a) * b,
+}
+
+
+def _approx_module(op_name: str, n: int) -> GraphIRModule:
+    t = _type(n)
+    names = "ab" if op_name in PAIR else "x"
+    return GraphIRModule(functions=[GraphIRFunction(
+        name="x86_generated_approx", args=[IRArg(name, t) for name in names], result_types=[t],
+        body=[IROp(result="o", op_name=op_name, operands=[f"%{name}" for name in names],
+                   operand_types=[str(t)] * len(names), result_type=str(t), kwargs={})],
+        return_values=["%o"],
+    )])
+
+
+def _approx_inputs(op_name: str, n: int) -> list[np.ndarray]:
+    rng = np.random.default_rng(2000 + n)
+    if op_name in PAIR:
+        a = (rng.random(n) * 1.8 + 0.2).astype(np.float32)  # pow: positive base
+        b = (rng.random(n) * 4.0 - 2.0).astype(np.float32)
+        return [a, b]
+    return [APPROX[op_name][1](rng, n)]
+
+
+def _approx_reference(op_name: str, inputs: list[np.ndarray]) -> np.ndarray:
+    with np.errstate(all="ignore"):
+        if op_name in PAIR:
+            return np.asarray(PAIR[op_name](*inputs), dtype=np.float32)
+        return np.asarray(APPROX[op_name][0](inputs[0]), dtype=np.float32)
+
+
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("op_name", [*APPROX, *PAIR])
+def test_generated_approximation_is_within_the_c_kernel_budget(level: str, op_name: str) -> None:
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    if not x86_native.host_supports_architecture(level):
+        pytest.skip(x86_native.unavailable_reason_for_architecture(level) or level)
+    for n in (1, 7, 33, 4096):
+        package = x86_native.package_elementwise(_approx_module(op_name, n),
+                                                 pipeline_name=PIPELINE, level=level)
+        assert package.image.architecture == level
+        assert package.descriptor.provenance["codegen"] == "generated_llvm"
+        inputs = _approx_inputs(op_name, n)
+        got = _launch(package, inputs)
+        np.testing.assert_allclose(got, _approx_reference(op_name, inputs),
+                                   rtol=BUDGET, atol=BUDGET, err_msg=f"{level} n={n}")
+
+
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("op_name", ["tessera.sin", "tessera.cos"])
+def test_generated_trig_holds_for_large_arguments(level: str, op_name: str) -> None:
+    """The C kernel answers |x| > 8192 with libm (atol 1e-4); the generated
+    kernel must meet the same bound from its own range reduction."""
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    if not x86_native.host_supports_architecture(level):
+        pytest.skip(x86_native.unavailable_reason_for_architecture(level) or level)
+    rng = np.random.default_rng(77)
+    big = np.concatenate([
+        rng.uniform(-1e4, 1e4, 512), rng.uniform(-1e6, 1e6, 512),
+        np.array([8192.5, -8192.5, 65535.0, 1e5, -1e5]),
+    ]).astype(np.float32)
+    package = x86_native.package_elementwise(_approx_module(op_name, big.size),
+                                             pipeline_name=PIPELINE, level=level)
+    got = _launch(package, [big])
+    want = (np.sin if op_name == "tessera.sin" else np.cos)(big.astype(np.float64))
+    np.testing.assert_allclose(got, want.astype(np.float32), atol=1e-4, rtol=0)
+
+
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("op_name", [*APPROX, *PAIR])
+def test_generated_approximation_agrees_with_the_avx512_c_kernel(level: str, op_name: str) -> None:
+    """Both sit within the budget of libm, so they agree within twice it."""
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    if not x86_native.host_supports_architecture(level):
+        pytest.skip(x86_native.unavailable_reason_for_architecture(level) or level)
+    if reason := x86_native.unavailable_reason():
+        pytest.skip(f"no C kernel to compare against: {reason}")
+    n = 4096
+    module = _approx_module(op_name, n)
+    inputs = _approx_inputs(op_name, n)
+    generated = _launch(x86_native.package_elementwise(module, pipeline_name=PIPELINE, level=level),
+                        inputs)
+    shim = _launch(x86_native.package_elementwise(module, pipeline_name=PIPELINE), inputs)
+    np.testing.assert_allclose(generated, shim, rtol=2 * BUDGET, atol=2 * BUDGET)
+
+
+@pytest.mark.parametrize("op_name", ["tessera.exp", "tessera.sin", "tessera.pow"])
+def test_generated_approximation_is_vector_code_without_libm_calls(op_name: str, tmp_path) -> None:
+    """The approximation vectorizes: v3 carries ymm and no zmm, v4 zmm, and no
+    image calls a libm transcendental -- except sin's guarded slow path for
+    |x| > 8192, which the C kernel also takes."""
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    module = _approx_module(op_name, 1000)
+    text = {
+        level: _disassemble(
+            x86_native.package_elementwise(module, pipeline_name=PIPELINE, level=level).image.payload,
+            tmp_path)
+        for level in ("x86-64", "x86-64-v3", "x86-64-v4")
+    }
+    assert "ymm" in text["x86-64-v3"] and "zmm" not in text["x86-64-v3"]
+    assert "zmm" in text["x86-64-v4"]
+    for level, asm in text.items():
+        for libm in ("expf", "logf", "sinf", "cosf", "powf"):
+            if op_name == "tessera.sin" and libm == "sinf":
+                continue
+            assert f"<{libm}" not in asm and f"{libm}@" not in asm, (level, libm)
+
+
+_TRIG_LIBM = {"tessera.sin": "sinf", "tessera.cos": "cosf", "tessera.tan": "tanf"}
+
+
+@pytest.mark.parametrize("level", ["x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4"])
+@pytest.mark.parametrize("op_name", [*APPROX, *PAIR])
+def test_generated_approximation_imports_no_libm(level: str, op_name: str, tmp_path) -> None:
+    """Every level runs the approximation as its own code: no fmaf where the
+    level lacks FMA, no floorf/roundevenf where it lacks SSE4.1, no libm
+    transcendental. The one import allowed is a trig kind's guarded slow path
+    for |x| > 8192 (sinf/cosf/tanf), which the C kernel takes too. Compiling
+    needs no device, so every x86 host checks every level."""
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    nm = find_llvm_tool("llvm-nm") or shutil.which("nm")
+    if nm is None:
+        pytest.skip("needs llvm-nm or nm")
+    image = tmp_path / "kernel.so"
+    image.write_bytes(x86_native.package_elementwise(
+        _approx_module(op_name, 1000), pipeline_name=PIPELINE, level=level).image.payload)
+    undefined = set(subprocess.run([str(nm), "-u", str(image)], capture_output=True,
+                                   text=True, check=True).stdout.split()) - {"U", "w"}
+    allowed = {_TRIG_LIBM[op_name]} if op_name in _TRIG_LIBM else set()
+    assert undefined <= allowed, (level, op_name, sorted(undefined))
+
+
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("op_name", ["tessera.sin", "tessera.cos", "tessera.tan"])
+def test_generated_trig_returns_nan_for_nan_and_inf(level: str, op_name: str) -> None:
+    """NaN and inf lanes take the libm path (a NaN or huge quadrant index
+    would be poison in the reduction), in the vector body and the tail."""
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    if not x86_native.host_supports_architecture(level):
+        pytest.skip(x86_native.unavailable_reason_for_architecture(level) or level)
+    for n in (1, 3, 37):
+        x = np.linspace(-3.0, 3.0, n).astype(np.float32)
+        x[:: max(1, n // 5)] = np.nan
+        x[-1] = np.inf
+        if n > 2:
+            x[1] = -np.inf
+        package = x86_native.package_elementwise(_approx_module(op_name, n),
+                                                 pipeline_name=PIPELINE, level=level)
+        got = _launch(package, [x])
+        ref = {"tessera.sin": np.sin, "tessera.cos": np.cos, "tessera.tan": np.tan}[op_name]
+        with np.errstate(invalid="ignore"):
+            want = ref(x.astype(np.float64)).astype(np.float32)
+        assert np.array_equal(np.isnan(got), np.isnan(want)), (level, n, x, got)
+        finite = ~np.isnan(want)
+        np.testing.assert_allclose(got[finite], want[finite], rtol=BUDGET, atol=BUDGET)
+
+
+@pytest.mark.parametrize("level", LEVELS)
+@pytest.mark.parametrize("op_name", ["tessera.sinh", "tessera.cosh"])
+def test_generated_hyperbolic_does_not_overflow_early(level: str, op_name: str) -> None:
+    """Between log(FLT_MAX) ~ 88.72 and log(2 FLT_MAX) ~ 89.42, sinh and cosh
+    fit in f32 while e^x does not; past that they are inf."""
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    if not x86_native.host_supports_architecture(level):
+        pytest.skip(x86_native.unavailable_reason_for_architecture(level) or level)
+    inside = np.linspace(80.0, 89.4, 40)
+    x = np.concatenate([inside, -inside, [89.5, -89.5, 120.0, np.nan]]).astype(np.float32)
+    for n in (x.size, 1):
+        values = x[:n] if n > 1 else x[30:31]  # a single element runs the scalar tail
+        package = x86_native.package_elementwise(_approx_module(op_name, values.size),
+                                                 pipeline_name=PIPELINE, level=level)
+        got = _launch(package, [values])
+        ref = np.sinh if op_name == "tessera.sinh" else np.cosh
+        with np.errstate(over="ignore", invalid="ignore"):
+            want = ref(values.astype(np.float64)).astype(np.float32)
+        np.testing.assert_allclose(got, want, rtol=BUDGET, atol=BUDGET, equal_nan=True,
+                                   err_msg=f"{level} n={values.size}")

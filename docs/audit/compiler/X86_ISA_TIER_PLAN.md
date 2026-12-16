@@ -150,7 +150,7 @@ A v4 host cannot show a v3 build is free of AVX-512 by running it (Decision
 | Slice | What | State |
 |---|---|---|
 | V1 | `TESSERA_JIT_TARGET=x86-64[-v2\|-v3\|-v4]` makes `tessera-jit` compile for that level: one `TargetMachine` with that CPU drives both the LLVM optimizer and the code generator (it is passed to `ExecutionEngine::create`, not only to the optimizer), the vectorize lane's register tile follows the level, and a host that lacks a level's features refuses the compile naming them. Unset or `host` keeps `detectHost()`. `_jit_boundary.jit_target()` reports it; the compile cache keys on it; `TESSERA_JIT_OBJECT_DUMP` writes the generated object | **landed 2026-12-15** (evidence below) |
-| V2 | Route the `x86` target's families through generated code at a declared level, family by family with a differential against the C kernels (E2E-REAL-6, Decision #31). Design (owner, 2026-12-15): the x86 route's own Tile kernels are lowered to LLVM, not handed to `tessera-jit` -- one lowering authority | **elementwise unary/binary landed 2026-12-15**; the canonical x86 selector takes a declared level (`x86_level`) 2026-12-16; predicate, compare, logical, bitwise and where 2026-12-16 (evidence below); approximated elementwise families and non-elementwise families open |
+| V2 | Route the `x86` target's families through generated code at a declared level, family by family with a differential against the C kernels (E2E-REAL-6, Decision #31). Design (owner, 2026-12-15): the x86 route's own Tile kernels are lowered to LLVM, not handed to `tessera-jit` -- one lowering authority | **elementwise unary/binary landed 2026-12-15**; the canonical x86 selector takes a declared level (`x86_level`) 2026-12-16; predicate, compare, logical, bitwise and where 2026-12-16; transcendental (not lgamma/digamma), pow and silu_mul 2026-12-16 (evidence below); non-elementwise families open |
 | V3 | Paired v3-vs-v4 timing on Zen 5 per family, so the arbiter can pick between levels on measurement (Decision #28) | open |
 
 **V1 evidence (2026-12-15).** A vectorized f32 `matmul + add` run through
@@ -269,7 +269,66 @@ Super-Bear. The lit fixture adds a logical i8 case (32-byte vectors at v3) and
 a where case; phase2 has no failures on Tajasarus (assertions-ON LLVM), where
 the x86 and canonical-compile unit suites are 4237 passed / 176 skipped.
 
-Open in V2: the approximated elementwise families (`transcendental`,
-`binary_math`: pow, silu_mul), whose C kernels are polynomial approximations,
-so their differential is an error budget rather than bit equality; and the
-non-elementwise families (softmax, reductions, norms, matmul, attention).
+**V2 approximated elementwise families (2026-12-16): transcendental, pow,
+silu_mul.** The C kernels for these are Cephes/Abramowitz-Stegun polynomials
+whose contract is libm within atol/rtol 2e-5 (their scalar tails *are* libm),
+so the generated kernel answers to that budget, not to the C kernel's bits.
+Each kind is emitted as `math` ops; the new pass
+`tessera-x86-approximate-generated-math` (first step of
+`tessera-x86-generated-to-llvm`) replaces them with MLIR's polynomial
+approximations so they vectorize at the level, and **refuses any `math` op
+left without one** rather than calling libm per element. Three things the
+first measurement found and the slice fixed:
+
+* **Large-argument trig.** MLIR's own sin/cos range reduction lost ~4e-4 by
+  |x| ~ 8e3. The generated kernel now does a Cody-Waite reduction by pi/2
+  with Cephes's three-part constant (no FMA needed) and runs the polynomial
+  on |r| <= pi/4; lanes above |x| = 8192 are recomputed by `sinf`/`cosf`/
+  `tanf` behind a branch taken only when some lane is out of range -- the C
+  kernel's own rule. Checked against numpy to atol 1e-4 on |x| up to 1e6.
+* **libm calls on the low levels.** The approximations emit `math.fma`,
+  `floor` and `roundeven`; on `x86-64` / `-v2` (no FMA) and `x86-64` (no
+  SSE4.1) LLVM made each a per-element `fmaf` / `floorf` / `roundevenf` call,
+  so those images were not vector code. In approximated kernels only, fma
+  becomes a multiply and an add and floor/roundeven the exact 2^23
+  magic-number form (sign of zero kept). A test reads every image's
+  undefined symbols at every level: none, except a trig kind's guarded libm.
+* `math.copysign` (from the approximations) lowers to bit operations and is
+  allowed.
+
+lgamma and digamma have no `math` op and no approximation; the selector and
+the pass refuse them by name.
+
+Worst error over 65,536 inputs on the C kernels' test domains, as a fraction
+of the budget (max |err| / (2e-5 + 2e-5 |ref|)), Tajasarus: every kind at
+every level is at most 0.08 (atan; gelu 0.06 at `x86-64`/`-v2`, where its
+inner term is unfused); the C kernel's worst is 0.03. Per kind the two are
+comparable, each ahead on some kinds: the generated erf (0.01 vs 0.03) and
+softplus are closer to libm than the C kernel's; the C kernel's sin, cos and
+atan (0.00 vs 0.01-0.08) and log1p are closer than the generated.
+
+| Host | budget vs numpy, every level it runs (19 transcendental kinds + pow + silu_mul; n = 1, 7, 33, 4096) + large trig | within 2x budget of the AVX-512 C kernel | no libm import, every level |
+|---|---|---|---|
+| Tajasarus (Zen 5) | all four levels pass | pass | pass |
+| Princess-Luna (Zen 5) | all four levels pass | pass | pass |
+| Super-Bear (Zen 2) | `x86-64`, `-v2`, `-v3` pass; v4 refused | n/a (no AVX-512) | pass |
+
+`test_x86_generated_elementwise.py` at d18e27d31: Tajasarus and Princess-Luna
+1076 passed / 1 skipped (the host-refusal test), Super-Bear 663 passed / 414
+skipped (v4 and C-kernel cases). New lit fixtures
+`phase2/x86_generated_approximated.mlir` (vector `math.exp` at v3; no fma,
+floor or libm in the `x86-64` LLVM; the guarded `sinf` branch) and
+`phase2/x86_generated_refused.mlir` (lgamma); phase2 216 with no failures on
+Tajasarus (assertions-ON LLVM), where the x86 and canonical-compile unit
+suites are 4502 passed / 179 skipped.
+
+**Pre-existing, found here, not changed:** the *exact* families keep their
+own fma/floor/roundeven, so at `x86-64` / `-v2` the fused `mod` still calls
+`fmaf`, and at `x86-64` `floor`/`round`/`mod` call `floorf`/`roundevenf`.
+They are bit-exact (that is their contract) but those images are scalar libm
+loops on the low levels. The exact rounding form above is a drop-in for
+floor/round there; a software-fused `mod` without `fmaf` is not, so both wait
+for V3's measurement to say the low levels matter.
+
+Open in V2: the non-elementwise families (softmax, reductions, norms, matmul,
+attention).

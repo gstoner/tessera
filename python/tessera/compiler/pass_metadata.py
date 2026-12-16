@@ -1353,6 +1353,24 @@ REGISTERED_PASSES: tuple[PassMetadata, ...] = (
         sprint="C6 (TIRx)",
     ),
     PassMetadata(
+        name="tessera-x86-approximate-generated-math",
+        cpp_class="X86ApproximateGeneratedMathPass",
+        summary=(
+            "Replaces transcendental math ops in generated x86 kernels with "
+            "MLIR polynomial approximations so they vectorize at the declared "
+            "level; refuses any math op left without one rather than a "
+            "per-element libm call."
+        ),
+        input_dialects=("func", "llvm", "arith", "math", "scf"),
+        output_dialects=("func", "llvm", "arith", "math", "scf", "vector"),
+        required_attrs=("tessera_x86.generated",),
+        preserved_attrs=("tessera_x86.level",),
+        diagnostic_codes=(),
+        must_run_after=("tessera-x86-keep-generated-kernels",),
+        pass_kind="lowering",
+        sprint="X86-ISA-TIER-1",
+    ),
+    PassMetadata(
         name="tessera-x86-generate-elementwise",
         cpp_class="X86GenerateElementwisePass",
         summary=(

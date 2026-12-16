@@ -529,6 +529,12 @@ def compile_graph_module(
             )
     else:
         apple_target_ir_mode = "artifact"
+    x86_level = resolved_options.get("x86_level")
+    if x86_level is not None and (
+            target_kind != "x86" or not resolved_options.get("package_native", False)):
+        raise ValueError(
+            "x86_level applies only to target='x86' with native packaging "
+            f"(target={target_kind!r}, package_native={resolved_options.get('package_native', False)!r})")
     options = resolved_options
     # Decision #19 — auto-emit fusion descriptors. Before the Graph IR is
     # rendered, stamp `tessera.fusion.intent` on each recognized fusion chain's
@@ -1161,6 +1167,10 @@ def compile_graph_module(
             (resolution.declared_pipeline or request.pipeline_name) if resolution is not None else request.pipeline_name
         )
         package_start = time.perf_counter()
+        if x86_level is not None and (
+                scheduled_matmul_artifact is not None or scheduled_attention_artifact is not None):
+            raise ValueError("x86 generated kernels at a declared level do not cover "
+                             + ("matmul" if scheduled_matmul_artifact is not None else "attention"))
         if scheduled_matmul_artifact is not None:
             package_kind = "matmul"
             x86_package = x86_native.package_scheduled_matmul(
@@ -1194,6 +1204,7 @@ def compile_graph_module(
             x86_package = x86_native.package_scheduled_kernel(
                 scheduled_kernel_artifact,
                 pipeline_name=producer,
+                level=x86_level,
             )
             schedule, tile, target_artifact, backend_artifact = _scheduled_package_artifacts(
                 graph,
@@ -1208,6 +1219,7 @@ def compile_graph_module(
             x86_package = x86_native.package_native(
                 module,
                 pipeline_name=producer,
+                level=x86_level,
             )
             tile, target_artifact, backend_artifact = _package_artifacts(
                 graph,
@@ -1237,6 +1249,7 @@ def compile_graph_module(
                     "entry_symbol": x86_package.descriptor.entry_symbol,
                     "dtype": x86_package.descriptor.buffers[0].dtype,
                     "op_family": package_kind,
+                    **({"x86_level": x86_level} if x86_level is not None else {}),
                     "work_item": (
                         "ROCM-NVFP4-INGEST-1" if package_kind in {"nvfp4_expand","nvfp4_requantize","mxfp4_folded_storage"} else
                         "E2E-REAL-3"
@@ -1607,6 +1620,22 @@ def canonical_compile_options(
             or supports_scheduled_moe_dispatch(module, target=target_kind)
             or (requests_softmax(module) and supports_scheduled_kernel(module,target=target_kind))
         ) and native_packaging_available()
+    if target_kind == "x86" and resolved.get("x86_level") is not None:
+        # X86-ISA-TIER-1 V2: a declared level selects generated code legal on
+        # every host at that level. It is a contract about the code, not a
+        # performance hint, so it never falls back silently (Decision #21a):
+        # a module without a generated kernel, a host that cannot run the
+        # level, or missing LLVM tools refuse here. The measured promotion
+        # thresholds in supports_native_package are not applied: they compare
+        # the AVX-512 C kernels with the retained route, not this lane.
+        from .x86_native import generated_level_refusal
+
+        level = str(resolved["x86_level"])
+        if resolved.get("package_native") is False:
+            raise ValueError("x86_level requires native packaging; package_native=False conflicts")
+        if refusal := generated_level_refusal(module, level):
+            raise ValueError(f"x86_level={level!r}: {refusal}")
+        resolved["package_native"] = True
     if target_kind == "x86" and "package_native" not in resolved:
         from .x86_native import supports_native_package, tools_available
 

@@ -48,6 +48,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # owns its `tessera-lower-to-{rocm,apple_cpu,apple_gpu}` etc.
 _PASS_REGISTRATION_FILES = (
     REPO_ROOT / "src/transforms/lib/Passes.cpp",
+    REPO_ROOT / "src/transforms/lib/X86GenerateElementwisePass.cpp",
     # L-series linalg pilot: the cross-library `-full` Apple spine aliases are
     # registered in the opt driver (they span Transforms + Apple-backend passes
     # that no single backend library links).

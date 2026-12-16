@@ -37,6 +37,12 @@ x86-64-v3 (AVX2) is a supported target, proved on Super-Bear (plan §5).
 **V1 landed 2026-12-15:** `TESSERA_JIT_TARGET=x86-64[-v2|-v3|-v4]` compiles
 the CPU JIT for that level; a v3 build on Zen 5 carries ymm and no zmm, runs
 on Super-Bear, and v4 is refused there naming the missing AVX-512 features.
+**V2 first family landed 2026-12-15:** with a declared level, the `x86`
+target's elementwise unary/binary f32 kernels are generated from the same Tile
+op (`tessera-x86-executable{level=...}` → `tessera-x86-generated-to-llvm` →
+`llc -mcpu=<level>`) instead of calling the AVX-512 shim; bit-exact against the
+C kernels on both Zen 5 boxes and against an IEEE reference on all three x86
+boxes, including Super-Bear at v3 (plan §5).
 Deferred work and the trigger for each are in the plan's §4; the v3 slices are
 in §5.
 

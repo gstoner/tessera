@@ -59,6 +59,12 @@ std::unique_ptr<mlir::Pass> createTileToX86Pass();
 std::unique_ptr<mlir::Pass> createTileToX86Pass(bool preferAMX,
                                                 llvm::StringRef architecture);
 
+// X86-ISA-TIER-1 V2: give x86 unary/binary f32 kernel calls compiler-generated
+// definitions at a declared x86-64 level (x86-64, -v2, -v3, -v4) instead of the
+// hand-written AVX-512 shim; `tessera-x86-generated-to-llvm` lowers them.
+std::unique_ptr<mlir::Pass> createX86GenerateElementwisePass(llvm::StringRef level);
+void registerX86GeneratedKernelPasses();
+
 // ── Phase 0 production spine — Graph IR → upstream linalg ─────────────────
 // Lowers total elementwise Tessera Graph IR ops (currently tessera.add) to
 // linalg.generic on tensors so the standard bufferize → llvm → ExecutionEngine

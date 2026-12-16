@@ -174,6 +174,11 @@ struct X86ExecutablePipelineOptions
   Option<std::string> arch{
       *this, "arch", llvm::cl::desc("exact x86 architecture package"),
       llvm::cl::init("x86_64_avx512")};
+  Option<std::string> level{
+      *this, "level",
+      llvm::cl::desc("x86-64 level for generated kernels (X86-ISA-TIER-1 V2); "
+                     "empty = the prebuilt shared object"),
+      llvm::cl::init("")};
 };
 
 static bool isRegisteredX86Family(StringRef family) {
@@ -247,12 +252,13 @@ struct DeclareX86PipelineContractPass
 
   DeclareX86PipelineContractPass() = default;
   DeclareX86PipelineContractPass(StringRef family, StringRef input,
-                                 StringRef output, StringRef arch)
+                                 StringRef output, StringRef arch,
+                                 StringRef level)
       : family(family.str()), input(input.str()), output(output.str()),
-        arch(arch.str()) {}
+        arch(arch.str()), level(level.str()) {}
   DeclareX86PipelineContractPass(const DeclareX86PipelineContractPass &other)
       : PassWrapper(other), family(other.family), input(other.input),
-        output(other.output), arch(other.arch) {}
+        output(other.output), arch(other.arch), level(other.level) {}
 
   StringRef getArgument() const final { return "declare-x86-pipeline-contract"; }
   StringRef getDescription() const final {
@@ -280,6 +286,24 @@ struct DeclareX86PipelineContractPass
       module.emitError(kX86ExecutablePipeline)
           << ": x86_64_base exposes only softmax/reduction plugins";
       return signalPassFailure();
+    }
+
+    if (!level.empty()) {
+      // X86-ISA-TIER-1 V2: generated kernels exist for elementwise only.
+      static constexpr StringLiteral levels[] = {"x86-64", "x86-64-v2",
+                                                 "x86-64-v3", "x86-64-v4"};
+      if (!llvm::is_contained(levels, StringRef(level))) {
+        module.emitError(kX86ExecutablePipeline)
+            << ": level '" << level
+            << "' is not x86-64, x86-64-v2, x86-64-v3 or x86-64-v4";
+        return signalPassFailure();
+      }
+      if (family != "elementwise" || arch != "x86_64_avx512") {
+        module.emitError(kX86ExecutablePipeline)
+            << ": generated kernels at a declared level exist only for the "
+               "elementwise family";
+        return signalPassFailure();
+      }
     }
 
     StringRef expected = directCarrierForX86Family(family);
@@ -333,12 +357,16 @@ struct DeclareX86PipelineContractPass
     module->setAttr("tessera.pipeline.target_ir_consumer",
                     builder.getStringAttr("tessera_x86"));
     module->setAttr("tessera.pipeline.backend_codegen",
-                    builder.getStringAttr("prebuilt_native_shared_object"));
+                    builder.getStringAttr(level.empty()
+                                              ? "prebuilt_native_shared_object"
+                                              : "generated_llvm"));
+    if (!level.empty())
+      module->setAttr("tessera.pipeline.x86_level", builder.getStringAttr(level));
     module->setAttr("tessera.pipeline.arch", builder.getStringAttr(arch));
     module->setAttr("tessera.pipeline.output", builder.getStringAttr(output));
   }
 
-  std::string family, input, output, arch;
+  std::string family, input, output, arch, level;
 };
 
 struct VerifyX86ExecutablePass
@@ -382,9 +410,11 @@ struct VerifyX86ExecutablePass
 static void buildX86ExecutablePipeline(
     OpPassManager &pm, const X86ExecutablePipelineOptions &opts) {
   pm.addPass(std::make_unique<DeclareX86PipelineContractPass>(
-      opts.family, opts.input, opts.output, opts.arch));
+      opts.family, opts.input, opts.output, opts.arch, opts.level));
   StringRef passArch = opts.arch == "x86_64_base" ? "base" : "avx512";
   pm.addPass(createTileToX86Pass(/*preferAMX=*/false, passArch));
+  if (!opts.level.empty())
+    pm.addPass(createX86GenerateElementwisePass(opts.level));
   pm.addPass(std::make_unique<VerifyX86ExecutablePass>());
 }
 
@@ -409,6 +439,7 @@ void registerTesseraPasses() {
   ::mlir::registerPass([]() { return createGraphDataflowAnnotationPass(); });
   ::mlir::registerPass([]() { return createTilingPass(); });
   ::mlir::registerPass([]() { return createTileToX86Pass(); });
+  registerX86GeneratedKernelPasses();
   ::mlir::registerPass(
       []() { return std::make_unique<DeclareX86PipelineContractPass>(); });
   ::mlir::registerPass(

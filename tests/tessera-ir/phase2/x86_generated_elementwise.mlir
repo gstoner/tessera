@@ -56,3 +56,48 @@ module {
 // V3: math.roundeven {{.*}} : vector<8xf32>
 // LLVM: llvm.func @tessera_x86_gen_x86_64_v4_unary_round_f32
 // LLVM: llvm.intr.roundeven
+
+// -----
+
+// Logical i8: the lane count is the register width over the widest element,
+// so v3 runs 32 bytes per step; `not` reads only its first operand.
+module {
+  llvm.func @logical_not(%a: !llvm.ptr, %o: !llvm.ptr, %n: i64) {
+    tile.elementwise_kernel %a, %o, %n {
+      family = "logical", kind = "not", storage = "i8",
+      output_storage = "i8"
+    } : !llvm.ptr, !llvm.ptr, i64
+    llvm.return
+  }
+}
+
+// V3: tessera_x86.abi_call {abi = "tessera_x86_generated", level = "x86-64-v3", symbol = "tessera_x86_gen_x86_64_v3_logical_not_i8"}
+// V3-NOT: tessera_x86_avx512_logical_i8
+// V3: func.func @tessera_x86_gen_x86_64_v3_logical_not_i8
+// V3: llvm.load {{.*}} -> vector<32xi8>
+// V3-NEXT: arith.constant dense<0> : vector<32xi8>
+// V3-NEXT: arith.cmpi eq, {{.*}} : vector<32xi8>
+// V3-NEXT: arith.extui {{.*}} : vector<32xi1> to vector<32xi8>
+// LLVM: llvm.func @tessera_x86_gen_x86_64_v4_logical_not_i8
+// LLVM: llvm.icmp "eq" {{.*}} : vector<64xi8>
+
+// -----
+
+// where: (cond i8, a f32, b f32) -> f32; lanes follow the f32 operands.
+module {
+  llvm.func @where(%c: !llvm.ptr, %a: !llvm.ptr, %b: !llvm.ptr, %o: !llvm.ptr, %n: i64) {
+    tile.elementwise_kernel %c, %a, %b, %o, %n {
+      family = "where", kind = "where", storage = "f32",
+      output_storage = "f32"
+    } : !llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr, i64
+    llvm.return
+  }
+}
+
+// V3: call @tessera_x86_gen_x86_64_v3_where_f32
+// V3-NOT: tessera_x86_avx512_where_f32
+// V3: func.func @tessera_x86_gen_x86_64_v3_where_f32
+// V3: llvm.load {{.*}} -> vector<8xi8>
+// V3: arith.select {{.*}} : vector<8xi1>, vector<8xf32>
+// LLVM: llvm.func @tessera_x86_gen_x86_64_v4_where_f32
+// LLVM: llvm.select {{.*}} : vector<16xi1>, vector<16xf32>

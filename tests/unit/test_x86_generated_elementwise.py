@@ -723,3 +723,28 @@ def test_generated_approximation_is_vector_code_without_libm_calls(op_name: str,
             if op_name == "tessera.sin" and libm == "sinf":
                 continue
             assert f"<{libm}" not in asm and f"{libm}@" not in asm, (level, libm)
+
+
+_TRIG_LIBM = {"tessera.sin": "sinf", "tessera.cos": "cosf", "tessera.tan": "tanf"}
+
+
+@pytest.mark.parametrize("level", ["x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4"])
+@pytest.mark.parametrize("op_name", [*APPROX, *PAIR])
+def test_generated_approximation_imports_no_libm(level: str, op_name: str, tmp_path) -> None:
+    """Every level runs the approximation as its own code: no fmaf where the
+    level lacks FMA, no floorf/roundevenf where it lacks SSE4.1, no libm
+    transcendental. The one import allowed is a trig kind's guarded slow path
+    for |x| > 8192 (sinf/cosf/tanf), which the C kernel takes too. Compiling
+    needs no device, so every x86 host checks every level."""
+    if reason := _compiler_reason():
+        pytest.skip(reason)
+    nm = find_llvm_tool("llvm-nm") or shutil.which("nm")
+    if nm is None:
+        pytest.skip("needs llvm-nm or nm")
+    image = tmp_path / "kernel.so"
+    image.write_bytes(x86_native.package_elementwise(
+        _approx_module(op_name, 1000), pipeline_name=PIPELINE, level=level).image.payload)
+    undefined = set(subprocess.run([str(nm), "-u", str(image)], capture_output=True,
+                                   text=True, check=True).stdout.split()) - {"U", "w"}
+    allowed = {_TRIG_LIBM[op_name]} if op_name in _TRIG_LIBM else set()
+    assert undefined <= allowed, (level, op_name, sorted(undefined))

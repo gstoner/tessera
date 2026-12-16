@@ -73,6 +73,10 @@ constexpr llvm::StringLiteral kGeneratedAttr = "tessera_x86.generated";
 constexpr llvm::StringLiteral kLevelAttr = "tessera_x86.level";
 /// Marks a libm declaration a generated kernel calls on its guarded slow path.
 constexpr llvm::StringLiteral kLibmAttr = "tessera_x86.libm";
+/// Marks a generated kernel whose family is approximated (an error budget,
+/// not bit equality), so its fma/floor/roundeven may be rewritten for levels
+/// without the instruction.
+constexpr llvm::StringLiteral kApproximatedAttr = "tessera_x86.approximated";
 /// Above this |x| the f32 trig range reduction degrades; the C kernel
 /// recomputes such lanes with libm, and so does the generated kernel.
 constexpr double kTrigReduceLimit = 8192.0;
@@ -414,11 +418,14 @@ Value emitOp(OpBuilder &b, Location loc, const Family &family, StringRef kind,
     if (kind == "silu") return b.create<arith::MulFOp>(loc, x, sigmoid(x));
     if (kind == "gelu") {
       // 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))), the C kernel's
-      // tanh approximation, with its fused inner term.
+      // tanh approximation (unfused here: the budget, not the bits, is the
+      // contract, and x86-64/-v2 have no FMA instruction).
       Value x3 = b.create<arith::MulFOp>(loc, b.create<arith::MulFOp>(loc, x, x), x);
       Value inner = b.create<arith::MulFOp>(
           loc, floatConstant(b, loc, type, 0.7978845608028654),
-          b.create<math::FmaOp>(loc, floatConstant(b, loc, type, 0.044715), x3, x));
+          b.create<arith::AddFOp>(
+              loc, b.create<arith::MulFOp>(loc, floatConstant(b, loc, type, 0.044715), x3),
+              x));
       return b.create<arith::MulFOp>(
           loc, b.create<arith::MulFOp>(loc, half, x),
           b.create<arith::AddFOp>(loc, one, b.create<math::TanhOp>(loc, inner)));
@@ -496,6 +503,9 @@ func::FuncOp defineKernel(ModuleOp module, StringRef name, const Family &family,
   auto fn = b.create<func::FuncOp>(loc, name, FunctionType::get(ctx, args, {}));
   fn->setAttr(kGeneratedAttr, b.getUnitAttr());
   fn->setAttr(kLevelAttr, b.getStringAttr(level));
+  if (family.name == "transcendental" || family.name == "pow" ||
+      family.name == "silu_mul")
+    fn->setAttr(kApproximatedAttr, b.getUnitAttr());
   Block *entry = fn.addEntryBlock();
   b.setInsertionPointToStart(entry);
 
@@ -723,6 +733,27 @@ struct X86KeepGeneratedKernelsPass
   }
 };
 
+/// roundeven(x) (or floor(x)) without SSE4.1, exactly: for |x| < 2^23,
+/// (x + c) - c with c = copysign(2^23, x) rounds to nearest-even under the
+/// default rounding mode; larger |x|, inf and NaN are already integral and
+/// pass through. The sign of a zero result is x's. floor subtracts 1 where
+/// the rounded value exceeds x.
+Value exactRound(OpBuilder &b, Location loc, Value x, bool floor) {
+  Type type = x.getType();
+  Value two23 = floatConstant(b, loc, type, 8388608.0);
+  Value c = b.create<math::CopySignOp>(loc, two23, x);
+  Value r = b.create<arith::SubFOp>(loc, b.create<arith::AddFOp>(loc, x, c), c);
+  if (floor) {
+    Value over = b.create<arith::CmpFOp>(loc, arith::CmpFPredicate::OGT, r, x);
+    r = b.create<arith::SelectOp>(
+        loc, over, b.create<arith::SubFOp>(loc, r, floatConstant(b, loc, type, 1.0)), r);
+  }
+  r = b.create<math::CopySignOp>(loc, r, x);
+  Value small = b.create<arith::CmpFOp>(loc, arith::CmpFPredicate::OLT,
+                                        b.create<math::AbsFOp>(loc, x), two23);
+  return b.create<arith::SelectOp>(loc, small, r, x);
+}
+
 /// Replace transcendental math ops in the generated kernels with MLIR's
 /// polynomial approximations, so they vectorize at the level instead of
 /// becoming per-element libm calls. Any transcendental math op left after the
@@ -750,6 +781,37 @@ struct X86ApproximateGeneratedMathPass
         patterns, [](StringRef) { return true; });
     if (failed(applyPatternsGreedily(module, std::move(patterns))))
       return signalPassFailure();
+
+    for (auto fn : module.getOps<func::FuncOp>()) {
+      // Exact families (the fused `mod`, the floor/round kinds) keep their
+      // ops: their contract is bit equality with the C kernels.
+      auto level = fn->getAttrOfType<StringAttr>(kLevelAttr);
+      if (!level || !fn->hasAttr(kApproximatedAttr))
+        continue;
+      bool hasFma = level.getValue() == "x86-64-v3" || level.getValue() == "x86-64-v4";
+      bool hasSse41 = level.getValue() != "x86-64";
+      SmallVector<Operation *> rewrite;
+      fn.walk([&](Operation *op) {
+        if ((isa<math::FmaOp>(op) && !hasFma) ||
+            (isa<math::FloorOp, math::RoundEvenOp>(op) && !hasSse41))
+          rewrite.push_back(op);
+      });
+      for (Operation *op : rewrite) {
+        OpBuilder b(op);
+        Location loc = op->getLoc();
+        Value result;
+        if (auto fma = dyn_cast<math::FmaOp>(op)) {
+          // No FMA instruction: a multiply and an add, not an fmaf call.
+          result = b.create<arith::AddFOp>(
+              loc, b.create<arith::MulFOp>(loc, fma.getA(), fma.getB()), fma.getC());
+        } else {
+          result = exactRound(b, loc, op->getOperand(0), isa<math::FloorOp>(op));
+        }
+        op->getResult(0).replaceAllUsesWith(result);
+        op->erase();
+      }
+    }
+
     // Ops that lower to an instruction (or, below SSE4.1, a libm rounding
     // call the C kernels' scalar tails make too) are kept.
     WalkResult result = module.walk([&](Operation *op) {

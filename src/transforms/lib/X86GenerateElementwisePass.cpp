@@ -258,6 +258,39 @@ Value trigWithLibmFallback(OpBuilder &b, Location loc, Value x, Value approx,
   return ifOp.getResult(0);
 }
 
+/// (sin x, cos x) for |x| up to kTrigReduceLimit: Cody-Waite reduction by
+/// pi/2 with Cephes's three-part constant (the first part has 8 significant
+/// bits, so k * part is exact for every k this range needs; no FMA, which
+/// x86-64 and -v2 lack), then the polynomial on |r| <= pi/4 and a quadrant
+/// select. MLIR's own sin/cos reduction loses ~4e-4 by |x| ~ 8e3.
+std::pair<Value, Value> reducedSinCos(OpBuilder &b, Location loc, Value x) {
+  Type type = x.getType();
+  Value k = b.create<math::RoundEvenOp>(
+      loc, b.create<arith::MulFOp>(loc, x, floatConstant(b, loc, type, 0.6366197723675814)));
+  Value r = x;
+  for (double part : {1.5703125, 4.837512969970703125e-4, 7.54978995489188216e-8})
+    r = b.create<arith::SubFOp>(
+        loc, r, b.create<arith::MulFOp>(loc, k, floatConstant(b, loc, type, part)));
+  Value s = b.create<math::SinOp>(loc, r);
+  Value c = b.create<math::CosOp>(loc, r);
+  Type i32 = like(type, b.getI32Type());
+  Value q = b.create<arith::AndIOp>(loc, b.create<arith::FPToSIOp>(loc, i32, k),
+                                    intConstant(b, loc, i32, 3));
+  auto is = [&](int64_t value) {
+    return b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, q,
+                                   intConstant(b, loc, i32, value));
+  };
+  Value ns = b.create<arith::NegFOp>(loc, s);
+  Value nc = b.create<arith::NegFOp>(loc, c);
+  auto pick = [&](Value q0, Value q1, Value q2, Value q3) -> Value {
+    return b.create<arith::SelectOp>(
+        loc, is(0), q0,
+        b.create<arith::SelectOp>(loc, is(1), q1,
+                                  b.create<arith::SelectOp>(loc, is(2), q2, q3)));
+  };
+  return {pick(s, c, ns, nc), pick(c, ns, nc, s)};
+}
+
 /// The operation on scalars or vectors. `type` is the f32-or-vector type of
 /// the f32 operands where there are any. No fast-math flags: results must
 /// equal the C kernels' IEEE results.
@@ -401,16 +434,14 @@ Value emitOp(OpBuilder &b, Location loc, const Family &family, StringRef kind,
     }
     if (kind == "expm1") return b.create<math::ExpM1Op>(loc, x);
     if (kind == "log1p") return b.create<math::Log1pOp>(loc, x);
-    if (kind == "sin")
-      return trigWithLibmFallback(b, loc, x, b.create<math::SinOp>(loc, x), "sinf");
-    if (kind == "cos")
-      return trigWithLibmFallback(b, loc, x, b.create<math::CosOp>(loc, x), "cosf");
-    if (kind == "tan")
-      return trigWithLibmFallback(
-          b, loc, x,
-          b.create<arith::DivFOp>(loc, b.create<math::SinOp>(loc, x),
-                                  b.create<math::CosOp>(loc, x)),
-          "tanf");
+    if (kind == "sin" || kind == "cos" || kind == "tan") {
+      auto [sine, cosine] = reducedSinCos(b, loc, x);
+      Value approx = kind == "sin"   ? sine
+                     : kind == "cos" ? cosine
+                                     : b.create<arith::DivFOp>(loc, sine, cosine).getResult();
+      return trigWithLibmFallback(b, loc, x, approx,
+                                  kind == "sin" ? "sinf" : kind == "cos" ? "cosf" : "tanf");
+    }
     if (kind == "sinh")
       // expm1 keeps small |x| accurate: 0.5 (expm1(x) - expm1(-x)).
       return b.create<arith::MulFOp>(

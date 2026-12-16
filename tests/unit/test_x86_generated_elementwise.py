@@ -705,7 +705,8 @@ def test_generated_approximation_agrees_with_the_avx512_c_kernel(level: str, op_
 @pytest.mark.parametrize("op_name", ["tessera.exp", "tessera.sin", "tessera.pow"])
 def test_generated_approximation_is_vector_code_without_libm_calls(op_name: str, tmp_path) -> None:
     """The approximation vectorizes: v3 carries ymm and no zmm, v4 zmm, and no
-    image calls a libm transcendental per element."""
+    image calls a libm transcendental -- except sin's guarded slow path for
+    |x| > 8192, which the C kernel also takes."""
     if reason := _compiler_reason():
         pytest.skip(reason)
     module = _approx_module(op_name, 1000)
@@ -719,4 +720,6 @@ def test_generated_approximation_is_vector_code_without_libm_calls(op_name: str,
     assert "zmm" in text["x86-64-v4"]
     for level, asm in text.items():
         for libm in ("expf", "logf", "sinf", "cosf", "powf"):
+            if op_name == "tessera.sin" and libm == "sinf":
+                continue
             assert f"<{libm}" not in asm and f"{libm}@" not in asm, (level, libm)

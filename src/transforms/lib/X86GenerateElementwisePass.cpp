@@ -71,6 +71,11 @@ namespace {
 
 constexpr llvm::StringLiteral kGeneratedAttr = "tessera_x86.generated";
 constexpr llvm::StringLiteral kLevelAttr = "tessera_x86.level";
+/// Marks a libm declaration a generated kernel calls on its guarded slow path.
+constexpr llvm::StringLiteral kLibmAttr = "tessera_x86.libm";
+/// Above this |x| the f32 trig range reduction degrades; the C kernel
+/// recomputes such lanes with libm, and so does the generated kernel.
+constexpr double kTrigReduceLimit = 8192.0;
 
 /// Vector register bytes at each named level: SSE (x86-64, -v2), AVX2 (-v3),
 /// AVX-512 (-v4). A kernel's lane count is this over its widest element.
@@ -203,6 +208,54 @@ Value intConstant(OpBuilder &b, Location loc, Type type, int64_t value) {
 Value toByte(OpBuilder &b, Location loc, Value predicate) {
   return b.create<arith::ExtUIOp>(
       loc, like(predicate.getType(), b.getIntegerType(8)), predicate);
+}
+
+/// `approx` (the polynomial result for x) with the lanes where |x| exceeds
+/// kTrigReduceLimit recomputed by libm `libm`, as the C kernel does. The libm
+/// call sits behind a branch taken only when some lane is out of range, so
+/// the common case stays vector code.
+Value trigWithLibmFallback(OpBuilder &b, Location loc, Value x, Value approx,
+                           StringRef libm) {
+  auto module = b.getInsertionBlock()->getParentOp()->getParentOfType<ModuleOp>();
+  Type f32 = b.getF32Type();
+  if (!module.lookupSymbol<func::FuncOp>(libm)) {
+    OpBuilder::InsertionGuard guard(b);
+    b.setInsertionPointToStart(module.getBody());
+    auto decl = b.create<func::FuncOp>(loc, libm, b.getFunctionType({f32}, {f32}));
+    decl.setPrivate();
+    decl->setAttr(kLibmAttr, b.getUnitAttr());
+  }
+  Type type = x.getType();
+  // Ordered: NaN is not out of range and takes the polynomial path.
+  Value big = b.create<arith::CmpFOp>(
+      loc, arith::CmpFPredicate::OGT, b.create<math::AbsFOp>(loc, x),
+      floatConstant(b, loc, type, kTrigReduceLimit));
+  auto vec = dyn_cast<VectorType>(type);
+  Value anyBig = vec ? b.create<vector::ReductionOp>(loc, vector::CombiningKind::OR, big)
+                           .getResult()
+                     : big;
+  auto ifOp = b.create<scf::IfOp>(loc, TypeRange{type}, anyBig, /*withElse=*/true);
+  {
+    OpBuilder::InsertionGuard guard(b);
+    b.setInsertionPointToStart(&ifOp.getThenRegion().front());
+    Value exact;
+    if (vec) {
+      exact = approx;
+      for (int64_t lane = 0; lane < vec.getNumElements(); ++lane) {
+        Value element = b.create<vector::ExtractOp>(loc, x, lane);
+        Value result = b.create<func::CallOp>(loc, libm, TypeRange{f32}, element)
+                           .getResult(0);
+        exact = b.create<vector::InsertOp>(loc, result, exact, lane);
+      }
+      exact = b.create<arith::SelectOp>(loc, big, exact, approx);
+    } else {
+      exact = b.create<func::CallOp>(loc, libm, TypeRange{f32}, x).getResult(0);
+    }
+    b.create<scf::YieldOp>(loc, exact);
+    b.setInsertionPointToStart(&ifOp.getElseRegion().front());
+    b.create<scf::YieldOp>(loc, approx);
+  }
+  return ifOp.getResult(0);
 }
 
 /// The operation on scalars or vectors. `type` is the f32-or-vector type of
@@ -348,11 +401,16 @@ Value emitOp(OpBuilder &b, Location loc, const Family &family, StringRef kind,
     }
     if (kind == "expm1") return b.create<math::ExpM1Op>(loc, x);
     if (kind == "log1p") return b.create<math::Log1pOp>(loc, x);
-    if (kind == "sin") return b.create<math::SinOp>(loc, x);
-    if (kind == "cos") return b.create<math::CosOp>(loc, x);
+    if (kind == "sin")
+      return trigWithLibmFallback(b, loc, x, b.create<math::SinOp>(loc, x), "sinf");
+    if (kind == "cos")
+      return trigWithLibmFallback(b, loc, x, b.create<math::CosOp>(loc, x), "cosf");
     if (kind == "tan")
-      return b.create<arith::DivFOp>(loc, b.create<math::SinOp>(loc, x),
-                                     b.create<math::CosOp>(loc, x));
+      return trigWithLibmFallback(
+          b, loc, x,
+          b.create<arith::DivFOp>(loc, b.create<math::SinOp>(loc, x),
+                                  b.create<math::CosOp>(loc, x)),
+          "tanf");
     if (kind == "sinh")
       // expm1 keeps small |x| accurate: 0.5 (expm1(x) - expm1(-x)).
       return b.create<arith::MulFOp>(
@@ -502,7 +560,7 @@ struct X86GenerateElementwisePass
   }
   void getDependentDialects(DialectRegistry &registry) const override {
     registry.insert<arith::ArithDialect, func::FuncDialect, LLVM::LLVMDialect,
-                    math::MathDialect, scf::SCFDialect>();
+                    math::MathDialect, scf::SCFDialect, vector::VectorDialect>();
   }
 
   void runOnOperation() override {
@@ -616,6 +674,8 @@ struct X86KeepGeneratedKernelsPass
         ++kept;
         continue;
       }
+      if (fn && fn->hasAttr(kLibmAttr) && fn.isExternal())
+        continue;
       erase.push_back(&op);
     }
     if (kept == 0) {
@@ -665,7 +725,8 @@ struct X86ApproximateGeneratedMathPass
       if (op->getDialect() != getContext().getLoadedDialect<math::MathDialect>())
         return WalkResult::advance();
       if (isa<math::SqrtOp, math::AbsFOp, math::FloorOp, math::CeilOp,
-              math::TruncOp, math::RoundEvenOp, math::FmaOp, math::CtPopOp>(op))
+              math::TruncOp, math::RoundEvenOp, math::FmaOp, math::CtPopOp,
+              math::CopySignOp>(op))
         return WalkResult::advance();
       op->emitError("generated x86 kernel: no polynomial approximation for ")
           << op->getName() << "; refusing a per-element libm call";

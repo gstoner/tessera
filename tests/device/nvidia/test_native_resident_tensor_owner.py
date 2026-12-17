@@ -2,7 +2,7 @@
 import ctypes as ct
 import numpy as np
 import pytest
-from tests._support.nvidia import nvidia_cuda_host_ready
+from tests._support.nvidia import nvidia_cuda_host_ready, retire_created_cuda_context
 from tests.device.nvidia.test_lhs_tensor_jit import (
     rms_lhs, layer_lhs, softmax_lhs, rms_lhs_fused, layer_lhs_fused,
     softmax_lhs_fused, _storage, _oracle)
@@ -155,8 +155,7 @@ def test_resident_contexts_preserve_output_and_recover(foreign):
             assert cuda.cuCtxSetCurrent(other)==0
             if allocation.value:assert cuda.cuMemFree_v2(allocation)==0
             if stream.value:assert cuda.cuStreamDestroy_v2(stream)==0
-            assert cuda.cuCtxSetCurrent(original)==0
-            assert cuda.cuCtxDestroy_v2(other)==0
+            retire_created_cuda_context(original, other)
         np.testing.assert_array_equal(output.numpy(),-123)
         owner.invoke([dx,db,output],edge,stream=session.stream)
         np.testing.assert_allclose(output.numpy(),_oracle(x,b,"rmsnorm"),rtol=.015,atol=.015)

@@ -10,16 +10,7 @@ from tessera.compiler.prepared_nvidia_lhs import PreparedLhsCall
 from tests.unit.test_native_sm120_tensor_dag import dag_module
 
 
-@pytest.fixture
-def legacy_native_lhs_dispatch(monkeypatch):
-    """Preserve predecessor manifest/portable ABI coverage after ordinary migration.
-
-    The unmodified dispatcher is covered by test_native_tensor_program_jit.
-    Only tests asserting this predecessor's ABI select its dispatch here.
-    """
-    from tessera.compiler.jit import JitFn, _JIT_FALLBACK
-    monkeypatch.setattr(JitFn, "_try_native_tensor_program_call",
-                        lambda self, args, kwargs: _JIT_FALLBACK)
+# legacy_native_lhs_dispatch lives in tests/device/nvidia/conftest.py.
 
 
 

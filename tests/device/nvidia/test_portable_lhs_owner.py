@@ -7,7 +7,7 @@ import pytest
 from tessera import runtime as rt
 from tessera.compiler import prepared_nvidia_lhs as owner
 from tessera.compiler.nvidia_tensor_lhs import runtime_artifact
-from tests._support.nvidia import nvidia_cuda_host_ready
+from tests._support.nvidia import nvidia_cuda_host_ready, retire_created_cuda_context
 from tests.device.nvidia.test_lhs_tensor_jit import (
     rms_lhs,layer_lhs,softmax_lhs,rms_lhs_fused,layer_lhs_fused,softmax_lhs_fused,
     _storage,_oracle)
@@ -143,8 +143,7 @@ def test_portable_owner_is_scoped_to_live_context_identity():
         # Close the owning native leases while both contexts remain live.
         owner.clear_portable_lhs_owners()
     finally:
-        assert cuda.cuCtxSetCurrent(original)==0
-        assert cuda.cuCtxDestroy_v2(other)==0
+        retire_created_cuda_context(original, other)
     assert rt.launch(artifact,(source,rhs))["ok"]
 
 

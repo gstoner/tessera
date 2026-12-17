@@ -19,7 +19,7 @@ AXES=(("M",),("N",),("K",),("M","N"),("M","K"),("N","K"),("M","N","K"))
 @pytest.mark.parametrize("kind",FUNCTIONS)
 @pytest.mark.parametrize("dtype",["fp16","bf16"])
 @pytest.mark.parametrize("fused",[False,True])
-def test_dynamic_row_rhs_public_and_portable(axes,kind,dtype,fused,monkeypatch):
+def test_dynamic_row_rhs_public_and_portable(legacy_native_lhs_dispatch,axes,kind,dtype,fused,monkeypatch):
     from tessera.compiler import nvidia_tensor_lhs as lhs
     from tessera.compiler.prepared_nvidia_lhs import PreparedLhsCall
     bounds={axis:value for axis,value in zip(("M","N","K"),(33,23,49),strict=True) if axis in axes}

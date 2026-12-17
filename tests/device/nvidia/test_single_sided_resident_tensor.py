@@ -42,7 +42,7 @@ def ordered(values,variant):
 @pytest.mark.parametrize("variant",VARIANTS)
 @pytest.mark.parametrize("dtype",["fp16","bf16"])
 @pytest.mark.parametrize("bounded",[False,True])
-def test_single_sided_public_resident_chain_and_raw_rhs(variant,dtype,bounded,monkeypatch):
+def test_single_sided_public_resident_chain_and_raw_rhs(legacy_native_lhs_dispatch,variant,dtype,bounded,monkeypatch):
     if rt._nvidia_device_name()!="sm_120":pytest.skip("owning RTX5070 required")
     owner=function(variant,bounded)
     fused=variant.endswith("_fused") or variant=="reordered"
@@ -118,7 +118,7 @@ def test_single_sided_public_resident_chain_and_raw_rhs(variant,dtype,bounded,mo
     for output,snapshot in held:np.testing.assert_array_equal(output,snapshot)
 
 @pytest.mark.parametrize("two_sided",[False,True])
-def test_native_owner_rejects_wrong_single_or_two_sided_mode_without_result_write(two_sided):
+def test_native_owner_rejects_wrong_single_or_two_sided_mode_without_result_write(legacy_native_lhs_dispatch,two_sided):
     from tessera.compiler.prepared_nvidia_matmul import HostView
     from tessera.compiler.resident_nvidia_tensor import ordered_resident_views
     from tests.device.nvidia.test_native_tensor_dag import public_dag
@@ -145,7 +145,7 @@ def test_native_owner_rejects_wrong_single_or_two_sided_mode_without_result_writ
         finally:owner.close_native_storage()
 
 
-def test_native_single_sided_capacity_checks_actual_allocation_before_read_or_result_write():
+def test_native_single_sided_capacity_checks_actual_allocation_before_read_or_result_write(legacy_native_lhs_dispatch):
     from tessera.compiler.prepared_nvidia_matmul import HostView
     from tessera.compiler.resident_nvidia_tensor import ordered_resident_views
     if rt._nvidia_device_name()!="sm_120":pytest.skip("owning RTX5070 required")
@@ -174,7 +174,7 @@ def test_native_single_sided_capacity_checks_actual_allocation_before_read_or_re
         finally:owner.close_native_storage()
 
 
-def test_host_created_bounded_column_rhs_package_gets_distinct_resident_row_package(monkeypatch):
+def test_host_created_bounded_column_rhs_package_gets_distinct_resident_row_package(legacy_native_lhs_dispatch,monkeypatch):
     if rt._nvidia_device_name()!="sm_120":pytest.skip("owning RTX5070 required")
     owner=function("rmsnorm",True)
     values=[np.ones(shape,np.float16) for shape in ((17,35),(35,19))]

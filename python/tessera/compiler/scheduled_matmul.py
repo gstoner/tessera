@@ -766,10 +766,17 @@ def _graph_contract(module: GraphIRModule, target: str) -> tuple:
     if a_name not in args or b_name not in args:
         raise ValueError("scheduled matmul operands must be function arguments")
     pair = (args[a_name].ir_type.dtype, args[b_name].ir_type.dtype)
+    # math_mode="tf32" is a semantic key (Decision #21a): an FP32 x FP32
+    # request carrying it belongs to the tf32 MMA route that
+    # nvidia_native._matmul_storage selects, not to the ordered FP32 scalar
+    # FMA. Admitting it here dropped the request without a record (#32).
+    tf32_requested = "tf32" in (getattr(op.numeric_policy, "math_mode", None),
+                                op.kwargs.get("math_mode"))
     scalar_fma = (target in {"nvidia_sm120", "rocm_gfx1151", "rocm_gfx1201"}
                   and op.op_name == "tessera.matmul"
                   and (pair.count("fp32") == 1 or
-                       (target == "nvidia_sm120" and pair == ("fp32", "fp32")))
+                       (target == "nvidia_sm120" and pair == ("fp32", "fp32")
+                        and not tf32_requested))
                   and set(pair) <= {"fp32", "fp16", "bf16"})
     if (transpose_a or transpose_b) and not nvfp4_scaled and not scalar_fma:
         raise ValueError("scheduled matmul does not support transpose")

@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import ml_dtypes
 import numpy as np
+from tests._support.nvidia import retire_created_cuda_context
 import pytest
 
 from tessera import runtime as rt
@@ -338,8 +339,7 @@ def test_foreign_context_rejected_before_caller_output_commit(provider):
                 owner((a, b), output=output)
             np.testing.assert_array_equal(output, 123)
         finally:
-            assert cuda.cuCtxSetCurrent(original) == 0
-            assert cuda.cuCtxDestroy_v2(foreign) == 0
+            retire_created_cuda_context(original, foreign)
         assert owner.stats() == before
         assert owner.profile(4)["program_ms"] > 0
         np.testing.assert_array_equal(owner((a, b)), expected)

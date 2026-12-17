@@ -10,7 +10,7 @@ pytestmark=pytest.mark.skipif(not nvidia_cuda_host_ready(),reason="owning NVIDIA
 @pytest.mark.parametrize("function",[rhs_product,rhs_reordered])
 @pytest.mark.parametrize("dtype",["fp16","bf16"])
 @pytest.mark.parametrize("shape",[(16,16,8),(17,35,19),(64,256,64)])
-def test_ordinary_jit_rhs_call_native_and_cached(function,dtype,shape,monkeypatch):
+def test_ordinary_jit_rhs_call_native_and_cached(legacy_native_lhs_dispatch,function,dtype,shape,monkeypatch):
     storage=np.float16
     if dtype=="bf16":
         import ml_dtypes
@@ -45,7 +45,7 @@ def test_ordinary_jit_rhs_call_native_and_cached(function,dtype,shape,monkeypatc
     assert function.native_rhs_packages()==packages
 
 
-def test_failed_native_rhs_launch_does_not_fall_back(monkeypatch):
+def test_failed_native_rhs_launch_does_not_fall_back(legacy_native_lhs_dispatch,monkeypatch):
     a=np.zeros((17,35),np.float16)
     x=np.ones((35,19),np.float16)
     rhs_product(a,x)
@@ -71,7 +71,7 @@ def test_ordinary_rhs_jit_checks_keyword_binding():
 
 
 @pytest.mark.parametrize("dtype",["fp16","bf16"])
-def test_rhs_normalization_uses_f32_intermediates(dtype):
+def test_rhs_normalization_uses_f32_intermediates(legacy_native_lhs_dispatch,dtype):
     storage=np.float16
     if dtype=="bf16":
         import ml_dtypes
@@ -88,7 +88,7 @@ def test_rhs_normalization_uses_f32_intermediates(dtype):
 
 
 @pytest.mark.parametrize("dtype",["fp16","bf16"])
-def test_portable_rhs_program_roundtrip_and_owned_stream(dtype):
+def test_portable_rhs_program_roundtrip_and_owned_stream(legacy_native_lhs_dispatch,dtype):
     import json
     from copy import deepcopy
     from tessera import runtime as rt
@@ -119,7 +119,7 @@ def test_portable_rhs_program_roundtrip_and_owned_stream(dtype):
     assert not refused["ok"] and "lineage" in refused["reason"]
 
 
-def test_portable_rhs_rejects_changed_parent_and_component_before_cuda(monkeypatch):
+def test_portable_rhs_rejects_changed_parent_and_component_before_cuda(legacy_native_lhs_dispatch,monkeypatch):
     from copy import deepcopy
     import hashlib
     import json

@@ -4,7 +4,7 @@ from copy import deepcopy
 import ctypes as ct
 import numpy as np
 import pytest
-from tests._support.nvidia import nvidia_cuda_host_ready
+from tests._support.nvidia import nvidia_cuda_host_ready, retire_created_cuda_context
 from tests.device.nvidia.test_lhs_tensor_jit import (
     rms_lhs, layer_lhs, softmax_lhs, rms_lhs_fused, _oracle, _storage)
 from tessera.compiler.prepared_nvidia_lhs import PreparedLhsCall
@@ -197,8 +197,7 @@ def test_native_edge_context_guard_and_recovery():
         with pytest.raises(RuntimeError,match="context changed"):
             call((source,rhs))
     finally:
-        assert cuda.cuCtxSetCurrent(original)==0
-        assert cuda.cuCtxDestroy_v2(other)==0
+        retire_created_cuda_context(original, other)
     try:
         actual,_=call((source,rhs))
         np.testing.assert_allclose(actual,_oracle(source,rhs,"rmsnorm"),atol=.015,rtol=.015)
@@ -206,7 +205,7 @@ def test_native_edge_context_guard_and_recovery():
         call.close()
 
 
-def test_public_closed_edge_rebinds_new_native_handle():
+def test_public_closed_edge_rebinds_new_native_handle(legacy_native_lhs_dispatch):
     source=np.ones((17,35),np.float16)
     rhs=np.ones((35,19),np.float16)
     rms_lhs(source,rhs)
@@ -221,7 +220,7 @@ def test_public_closed_edge_rebinds_new_native_handle():
                for c in rms_lhs._nvidia_lhs_prepared_calls.values())
 
 
-def test_warm_paired_native_compile_report_tracks_both_physical_packages():
+def test_warm_paired_native_compile_report_tracks_both_physical_packages(legacy_native_lhs_dispatch):
     from tessera.compiler import compile_report as cr
     source=np.ones((17,35),np.float16)
     row=np.ones((35,19),np.float16,order="C")
@@ -247,7 +246,7 @@ def test_warm_paired_native_compile_report_tracks_both_physical_packages():
                for layer in ("schedule_ir","tile_ir","target_ir"))
 
 
-def test_failed_named_edge_does_not_report_previous_native_product():
+def test_failed_named_edge_does_not_report_previous_native_product(legacy_native_lhs_dispatch):
     from tessera.compiler import compile_report as cr
     source=np.ones((17,35),np.float16)
     rhs=np.ones((35,19),np.float16)

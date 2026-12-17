@@ -3,8 +3,61 @@ audit_role: plan
 plan_state: landing
 owner: NVIDIA backend
 target: nvidia_sm120
-last_updated: 2026-12-14
+last_updated: 2026-12-17
 ---
+## SM120-MAIN-RED-TRIAGE-2026-12-16 — main's sm_120 device suite red, grouped by root cause and fixed
+
+Owner: NVIDIA backend (`tests/device/nvidia`, the PTX launcher and MMA GEMM
+runtime libraries); sync `SM120-MAIN-RED-TRIAGE-2026-12-16`.
+
+Main `8b412a42a` failed 296 of `tests/device/nvidia` in full order on The-Super-Bear
+(RTX 5070, CUDA 13.5.1, driver 621.47). An earlier run had failed 305, and the
+CUDA-13.5 pin record above saw 520. Most of those failures depended on test
+order. The groups, what introduced each one, and the fix:
+
+| Group | Introduced by | Fix |
+|---|---|---|
+| Launcher JIT modules cached by kernel name only: after another test made a different context current, a cached `CUfunction` from the old context launched with `CUDA_ERROR_INVALID_HANDLE` (LSE cotangent and the attention families). | PTX launcher's process-wide cache, predating these tests | `4ba8db1e6`: key modules and functions by `{cuCtxGetId, name}`, and bind the retained primary context per call only when the thread has none. |
+| The same defect in the MMA GEMM library (`rc=3` in launch-execute, mma-runtime-symbol, matmul-softmax, shipped-GEMM delegate, solver children). | `tessera_nvidia_gemm.cpp` once-per-process context and kernel load | `93ed1233f`: per-context kernel entries, `ensureCtx()` per call. |
+| Tests leaked CUDA context-stack levels: `cuCtxSetCurrent(original)` after `cuCtxCreate` replaces the top of the stack instead of popping it, and `Device("nvidia")` never destroyed its context. A later "no current context" refusal then did not fire, and a context-changed check tripped. | Test helpers in 8 files | `4e77d020e`, `e07016517`: the new `retire_created_cuda_context` helper destroys the created context while it is current. |
+| Predecessor-ABI tests read `None` because ordinary dispatch now takes the native tensor-program route first. | `b09663678` (2026-10-20) | `f08f1dae1`: such tests opt into the shared `legacy_native_lhs_dispatch` fixture. Strided host views still decline to the predecessor by design. |
+| An sm_120 FP32 × FP32 `math_mode="tf32"` request fell to scalar FMA, dropping a semantic key (Decisions #21a, #32). | `3d30a9735` (2026-10-20) | `dcfcfe445`: the scalar-FMA predicate excludes a tf32 request. |
+| Wide-row (≥ 256 columns) bitwise norm/softmax baselines mismatched, because those rows now select `cooperative_128`. | `11a71ac3d` (2026-10-09), deliberate | `8a6fbcda0`: compare against an explicit serial package. |
+| f32 + f16 became a supported mixed pair, so a refusal test no longer refused. | 2026-10-18 mixed-pair admission | `f08f1dae1`: the refusal case uses float64. |
+| The half saved-output backward refusal message changed. | `9b2159e65` (2026-10-16) | `736a88154`. |
+| `PreparedNativeTensorFrame.__del__` raised `TypeError` at interpreter exit (the module global was already `None`). | prepared native frame | `95b11f257`: the quarantine is a class attribute. |
+| `benchmark_jit_attention_vjp.download` passed a canonical dtype string to numpy. | benchmark helper | `8a6fbcda0`. |
+
+Environment, not code: three wide-metadata frame tests need
+`TESSERA_NATIVE_FRAME_OBSERVER_LIB`, pointing at a library built from
+`tessera_nvidia_ptx_launch.cpp`, `attention_jvp_prepared.cpp` and
+`tests/device/nvidia/native_tensor_frame_metadata_observer.cpp`. Without it they
+fail rather than skip, and the device evidence above sets it.
+
+Evidence (The-Super-Bear, full order, `build-nvidia-cuda` rebuilt per side):
+
+- Paired run, before `e07016517`: main failed 296, head failed 8. Head fixed 292
+  of main's failures. Head failed 4 tests that main passed, all from the
+  `Device("nvidia")` leak.
+- A per-test context watcher (it logs any test that changes the current context)
+  named only the three `test_compact_attention_gradients` cases. After
+  `e07016517`, every file from `test_native_tensor_result` through
+  `test_spectral_stale_cuda_error`, plus that test, gave 3482 passed, 42 skipped,
+  0 failed, with no context change.
+- Final full-order head with every fix: **6564 passed, 59 skipped, 0 failed**
+  (2 h 10 min). The suite has 6623 tests; main also skips 59 (count compared, not the set).
+- `check-tessera-nvidia`: 78/78 on both sides.
+
+Open follow-ups, not fixed here:
+- Under ordinary dispatch, a malformed warm frame falls through to tracing
+  instead of refusing.
+- A native frame used from a different context reports "context changed" rather
+  than rebinding. This is correct as a refusal, but undocumented as a contract.
+
+Sibling outcomes: ROCm, Apple, x86 — not applicable. Both libraries and every
+test are NVIDIA-only; the HIP runtime has its own context model, and no change
+reaches it.
+
 ## E2E-REAL-6F-rank-dtype-less-2026-12-13 — a tensor annotation without a rank or dtype declares nothing
 
 Owner: **E2E-REAL-6F**; sync `E2E-REAL-6F-rank-dtype-less-2026-12-13`; log: [2026-12-13 entry](../../compiler/INTEGRATED_COMPILER_LOG.md#2026-12-13--e2e-real-6f-a-tensor-annotation-without-a-rank-or-dtype-declares-nothing).

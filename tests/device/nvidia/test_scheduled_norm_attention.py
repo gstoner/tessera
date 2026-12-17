@@ -1,4 +1,6 @@
 """Owning-device comparisons for native norm and forward attention contracts."""
+import copy
+
 import numpy as np
 import pytest
 
@@ -44,13 +46,24 @@ def test_scheduled_norm_parity(dtype, op, shape):
     values = x.astype(np.float32)
     centered = values - values.mean(-1, keepdims=True) if op == "layer_norm" else values
     expected = centered / np.sqrt((centered * centered).mean(-1, keepdims=True) + 1e-5)
+    # The native Schedule selects cooperative_128 for rows of >= 256 columns
+    # (11a71ac3d); the retained baseline is serial, so the two sum in a
+    # different order. Bitwise parity is asserted against an explicitly serial
+    # native package, and the selected schedule against the oracle.
+    assert new.descriptor.provenance["schedule"] == ("cooperative_128" if shape[1] >= 256 else "serial")
+    serial_module = copy.deepcopy(module)
+    serial_module.functions[0].body[0].kwargs["schedule"] = "serial"
+    serial = nvidia_native.package_native(serial_module, pipeline_name=PIPELINE)
+    assert serial.descriptor.provenance["schedule"] == "serial"
     outputs = []
-    for package in (old, new):
+    for package in (old, new, serial):
         out = np.empty_like(x)
         execute(package, {"x": x, "o": out, "Rows": shape[0], "Columns": shape[1]})
         np.testing.assert_allclose(out.astype(np.float32), expected, rtol=8e-3 if dtype == "bf16" else 1e-3 if dtype == "fp16" else 2e-5, atol=2e-6)
         outputs.append(out)
-    np.testing.assert_array_equal(*outputs)
+    np.testing.assert_array_equal(outputs[0], outputs[2])
+    if shape[1] < 256:
+        np.testing.assert_array_equal(outputs[0], outputs[1])
     assert old.descriptor.abi_id == new.descriptor.abi_id
 
 

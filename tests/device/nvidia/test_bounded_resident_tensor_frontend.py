@@ -44,7 +44,7 @@ def upload(session,buffer,value):
 @pytest.mark.parametrize("dtype",["fp16","bf16"])
 @pytest.mark.parametrize("variant",["ordinary","reordered","deep","fused"])
 @pytest.mark.parametrize("streams",["same","different"])
-def test_bounded_resident_reuses_one_package_across_pending_active_frames(dtype,variant,streams,monkeypatch):
+def test_bounded_resident_reuses_one_package_across_pending_active_frames(legacy_native_lhs_dispatch,dtype,variant,streams,monkeypatch):
     if rt._nvidia_device_name()!="sm_120":pytest.skip("owning RTX5070 required")
     owner=fresh(variant,CAPACITY)
     storage=np.float16 if dtype=="fp16" else ml_dtypes.bfloat16
@@ -107,7 +107,7 @@ def test_bounded_resident_reuses_one_package_across_pending_active_frames(dtype,
 
 @pytest.mark.parametrize("dtype",["fp16","bf16"])
 @pytest.mark.parametrize("axes",[("M",),("N",),("K",),("M","N"),("M","K"),("N","K"),("M","N","K")])
-def test_resident_independent_bounded_axes_and_host_transition(dtype,axes,monkeypatch):
+def test_resident_independent_bounded_axes_and_host_transition(legacy_native_lhs_dispatch,dtype,axes,monkeypatch):
     if rt._nvidia_device_name()!="sm_120":pytest.skip("owning RTX5070 required")
     storage=np.float16 if dtype=="fp16" else ml_dtypes.bfloat16
     owner=fresh("ordinary",{a:CAPACITY[a] for a in axes})

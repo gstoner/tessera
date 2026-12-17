@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import ctypes as ct
 import numpy as np
 import pytest
-from tests._support.nvidia import nvidia_cuda_host_ready
+from tests._support.nvidia import nvidia_cuda_host_ready, retire_created_cuda_context
 from tests.device.nvidia.test_lhs_tensor_jit import (
     rms_lhs,layer_lhs,softmax_lhs,rms_lhs_fused,layer_lhs_fused,softmax_lhs_fused,
     _oracle,_storage,
@@ -171,8 +171,7 @@ def test_dynamic_context_guard_and_shape_recovery():
         with pytest.raises(RuntimeError,match="context changed"):
             owner((source[:3,:11],rhs[:11,:7]))
     finally:
-        assert cuda.cuCtxSetCurrent(original)==0
-        assert cuda.cuCtxDestroy_v2(other)==0
+        retire_created_cuda_context(original, other)
     try:
         actual,_=owner((source[:3,:11],rhs[:11,:7]))
         np.testing.assert_allclose(actual,_oracle(source[:3,:11],rhs[:11,:7],"rmsnorm"),rtol=.015,atol=.015)
@@ -284,8 +283,7 @@ def test_portable_dynamic_owner_uses_distinct_live_contexts(monkeypatch):
         assert all(call.dynamic_axes==(True,True,True) for call in native_owner._portable_owners.values())
         native_owner.clear_portable_lhs_owners()
     finally:
-        assert cuda.cuCtxSetCurrent(original)==0
-        assert cuda.cuCtxDestroy_v2(other)==0
+        retire_created_cuda_context(original, other)
     try:
         assert rt.launch(artifact,(source[:1,:1],rhs[:1,:1]))["ok"]
     finally:

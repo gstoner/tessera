@@ -137,7 +137,9 @@ def test_native_lse_cotangent(shape,causal,bias,seed_mode):
     ('lse_cotangent = true','lse_cotangent = "yes"','bool'),
     ('saved_output = true','saved_output = false','requires saved output'),
     ('lse_checkpoint = "saved"','lse_checkpoint = "recompute"','requires saved output'),
-    ('storage = "f32"','storage = "f16"','requires f32'),
+    # Since 2026-10-16 (9b2159e65) f16 saved-output backward is a typed contract
+    # that must carry the f32 row correction; without it this check refuses.
+    ('storage = "f32"','storage = "f16"','half saved-output backward requires the typed f32'),
     ('route = "deterministic_direct"','route = "deterministic_split_reduced"','deterministic direct'),
 ])
 def test_lse_cotangent_tile_contract(before,after,message):

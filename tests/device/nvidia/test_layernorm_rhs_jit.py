@@ -44,7 +44,7 @@ def oracle(a,x):
 @pytest.mark.parametrize("function",[layer_rhs,layer_rhs_reordered])
 @pytest.mark.parametrize("dtype",["fp16","bf16"])
 @pytest.mark.parametrize("shape",[(16,16,8),(17,35,19),(64,256,64)])
-def test_layer_rhs_native_cached_portable(function,dtype,shape,monkeypatch):
+def test_layer_rhs_native_cached_portable(legacy_native_lhs_dispatch,function,dtype,shape,monkeypatch):
     m,k,n=shape
     storage=storage_dtype(dtype)
     rng=np.random.default_rng(120416)
@@ -97,7 +97,7 @@ def test_layer_rhs_does_not_drop_affine_axis_semantics(attribute,value):
     assert graph.to_mlir(verify=False)==before
 
 
-def test_layer_rhs_portable_cannot_relabel_normalization(monkeypatch):
+def test_layer_rhs_portable_cannot_relabel_normalization(legacy_native_lhs_dispatch,monkeypatch):
     from tessera.compiler.emit.nvidia_cuda import NvidiaDeviceSession
     a=np.zeros((17,35),np.float16)
     x=np.ones((35,19),np.float16)
@@ -117,7 +117,7 @@ def test_layer_rhs_portable_cannot_relabel_normalization(monkeypatch):
 
 
 @pytest.mark.parametrize("function,accepted",[(layer_rhs,False)])
-def test_legacy_rmsnorm_schema_cannot_admit_layernorm(function,accepted,monkeypatch):
+def test_legacy_rmsnorm_schema_cannot_admit_layernorm(legacy_native_lhs_dispatch,function,accepted,monkeypatch):
     from tessera.compiler.emit.nvidia_cuda import NvidiaDeviceSession
     a=np.zeros((17,35),np.float16)
     x=np.ones((35,19),np.float16)
@@ -135,7 +135,7 @@ def test_legacy_rmsnorm_schema_cannot_admit_layernorm(function,accepted,monkeypa
     assert receipt["ok"] is accepted and "legacy" in receipt["reason"]
 
 
-def test_legacy_rmsnorm_schema_remains_executable():
+def test_legacy_rmsnorm_schema_remains_executable(legacy_native_lhs_dispatch):
     from tests.unit.test_nvidia_rhs_jit import rhs_product
     a=np.full((17,35),.01,np.float16)
     x=np.ones((35,19),np.float16)

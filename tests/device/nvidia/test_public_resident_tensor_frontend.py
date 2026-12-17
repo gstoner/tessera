@@ -20,7 +20,7 @@ pytestmark=pytest.mark.hardware_nvidia
 @pytest.mark.parametrize("variant",["ordinary","reordered","deep","fused"])
 @pytest.mark.parametrize("streams",["same","different"])
 @pytest.mark.parametrize("keywords",[False,True])
-def test_public_jit_resident_roots_order_pending_writes(dtype,variant,streams,keywords,monkeypatch):
+def test_public_jit_resident_roots_order_pending_writes(legacy_native_lhs_dispatch,dtype,variant,streams,keywords,monkeypatch):
     if rt._nvidia_device_name()!="sm_120":
         pytest.skip("owning RTX5070 required")
     functions={"ordinary":public_dag,"reordered":public_dag_reordered,
@@ -85,7 +85,7 @@ def test_public_jit_resident_roots_order_pending_writes(dtype,variant,streams,ke
         prepared.close()
 
 @pytest.mark.parametrize("field",["bytes","dtype","rank","shape","stride","pointer"])
-def test_native_completed_result_rejects_bad_storage_without_writes(field):
+def test_native_completed_result_rejects_bad_storage_without_writes(legacy_native_lhs_dispatch,field):
     from tessera.compiler.prepared_nvidia_matmul import HostView
     from tessera.compiler.resident_nvidia_tensor import ordered_resident_views
     if rt._nvidia_device_name()!="sm_120":

@@ -65,7 +65,7 @@ def inputs(extents,dtype,order="C",fused=False,seed=1260):
 @pytest.mark.parametrize("axes",AXES)
 @pytest.mark.parametrize("dtype",["fp16","bf16"])
 @pytest.mark.parametrize("producers",[2,3])
-def test_bounded_chain_native_public_replay_and_scratch(axes,dtype,producers,monkeypatch):
+def test_bounded_chain_native_public_replay_and_scratch(legacy_native_lhs_dispatch,axes,dtype,producers,monkeypatch):
     assert rt._nvidia_device_name() == "sm_120"
     active = {"M":17,"N":11,"K":32}
     bounds = {axis:{"M":32,"N":24,"K":64}[axis] for axis in axes}

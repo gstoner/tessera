@@ -265,6 +265,12 @@ _quarantine: dict[int, "PreparedNativeTensorFrame"] = {}
 class PreparedNativeTensorFrame:
     """Retained C++ execution of an already compiler-projected static frame."""
 
+    # Interpreter shutdown clears module globals before the last finalizers
+    # run, so a frame collected then saw ``_quarantine`` as None and raised
+    # "'NoneType' object does not support item assignment" from __del__. The
+    # class keeps its own reference to the same dict.
+    _QUARANTINE = _quarantine
+
     def __init__(self, frame, images, *, provider=None, shape_companion=None):
         validate_frame(frame)
         if len(images) != len(frame["stages"]) or any(not isinstance(image, bytes) for image in images):
@@ -551,7 +557,7 @@ class PreparedNativeTensorFrame:
         self.handle = 0
         self._release_shape_library()
         self._borrowed = self._failed_borrows = ()
-        _quarantine.pop(id(self), None)
+        self._QUARANTINE.pop(id(self), None)
 
     def __enter__(self):
         self._owner()
@@ -565,7 +571,7 @@ class PreparedNativeTensorFrame:
             try:
                 self.close()
             except Exception:
-                _quarantine[id(self)] = self
+                self._QUARANTINE[id(self)] = self
         else:
             self._release_shape_library()
 

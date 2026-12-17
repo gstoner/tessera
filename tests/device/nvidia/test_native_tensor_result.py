@@ -3,6 +3,7 @@ import gc
 from contextlib import ExitStack
 
 import numpy as np
+from tests._support.nvidia import retire_created_cuda_context
 import pytest
 import tessera as ts
 from tessera import runtime as rt
@@ -202,8 +203,7 @@ def test_result_context_refusal_restoration_and_foreign_context_cleanup():
         assert driver.cuCtxGetCurrent(ct.byref(current)) == 0
         assert current.value == foreign.value
     finally:
-        assert driver.cuCtxSetCurrent(original) == 0
-        assert driver.cuCtxDestroy_v2(foreign) == 0
+        retire_created_cuda_context(original, foreign)
 
 
 def test_result_fork_refuses_before_touching_inherited_locks():

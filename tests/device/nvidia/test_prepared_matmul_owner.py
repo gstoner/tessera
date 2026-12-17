@@ -8,7 +8,7 @@ import pytest
 import tessera as ts
 
 from tessera.compiler.prepared_nvidia_matmul import HostView
-from tests._support.nvidia import nvidia_cuda_host_ready
+from tests._support.nvidia import nvidia_cuda_host_ready, retire_created_cuda_context
 from tests.device.nvidia.test_permuted_matmul_jit import plain
 
 pytestmark = pytest.mark.skipif(not nvidia_cuda_host_ready(), reason="owning SM120 GPU required")
@@ -97,8 +97,7 @@ def test_native_context_guard(prepared):
     try:
         with pytest.raises(RuntimeError,match="context changed"):call((b,a))
     finally:
-        assert cuda.cuCtxSetCurrent(original)==0
-        assert cuda.cuCtxDestroy_v2(other)==0
+        retire_created_cuda_context(original, other)
     np.testing.assert_array_equal(call((b,a))[0],35)
 
 

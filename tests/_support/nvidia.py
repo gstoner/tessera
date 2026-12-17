@@ -303,3 +303,29 @@ def retune_winner_consensus_violations(
             if derived != bool(row.get(field)):
                 violations.append(f"{row['candidate']}:{field}")
     return violations
+
+
+def retire_created_cuda_context(original: Any, created: Any) -> None:
+    """Destroy a context a test made with ``cuCtxCreate`` and restore the stack.
+
+    ``cuCtxCreate`` pushes the new context onto the thread's context stack.
+    Restoring with ``cuCtxSetCurrent(original)`` only *replaces* the top, so
+    ``original`` stays on the stack twice after the created context is
+    destroyed. A later test's ``cuCtxSetCurrent(NULL)`` then pops into that
+    copy instead of unbinding the thread, and a refusal it expects for "no
+    current context" never fires (sm_120 device suite, 2026-12-16). Destroying
+    the context while it is current pops it, leaving the stack as it was.
+    """
+    import ctypes
+
+    cuda = ctypes.CDLL("libcuda.so.1")
+    cuda.cuCtxSetCurrent.argtypes = [ctypes.c_void_p]
+    cuda.cuCtxGetCurrent.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+    cuda.cuCtxDestroy_v2.argtypes = [ctypes.c_void_p]
+    original = getattr(original, "value", original)
+    created = getattr(created, "value", created)
+    assert cuda.cuCtxSetCurrent(created) == 0
+    assert cuda.cuCtxDestroy_v2(created) == 0
+    current = ctypes.c_void_p()
+    assert cuda.cuCtxGetCurrent(ctypes.byref(current)) == 0
+    assert current.value == original, "created CUDA context was not the top of the stack"

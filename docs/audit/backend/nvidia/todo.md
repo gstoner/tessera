@@ -48,6 +48,15 @@ Evidence (The-Super-Bear, full order, `build-nvidia-cuda` rebuilt per side):
   (2 h 10 min). The suite has 6623 tests; main also skips 59 (count compared, not the set).
 - `check-tessera-nvidia`: 78/78 on both sides.
 
+Amended 2026-12-17, after merge: the launcher's host-buffer staging arena was
+still one process-global region. Because `ensureContext` now leaves a caller's
+context current, a region grown under a caller-created context was freed when
+that context was destroyed. The next call in the primary context then reused
+the freed pointers and failed with `rc=3`. This was a Codex review finding on
+PR #1116. The arena is now keyed by `cuCtxGetId` as well. The regression test
+`test_ptx_launch_context_staging.py` fails on `cfa2b87aa` and passes with the
+fix (The-Super-Bear).
+
 Open follow-ups, not fixed here:
 - Under ordinary dispatch, a malformed warm frame falls through to tracing
   instead of refusing.

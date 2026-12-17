@@ -19,10 +19,12 @@
 // Return codes: 0 ok, 1 bad shape, 2 no usable GPU/NVRTC or required AOT
 // artifact unavailable, 3 device op failed.
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -183,7 +185,12 @@ constexpr int kSm120F16AotMinDriver = 13000;
 std::once_flag g_ctx_once;
 bool g_ctx_ok = false;
 CUdevice g_dev = 0;
+CUcontext g_primary = nullptr;
 
+// Retain device 0's primary context once per process. Binding it is per
+// thread and per call (ensureCtx): binding it only on the process's first call
+// left every later thread with no current context, so its allocations and
+// launches returned rc=3 (sm_120 device suite, 2026-12-16).
 void initCtxOnce() {
   if (cuInit(0) != CUDA_SUCCESS) return;
   int n = 0;
@@ -191,8 +198,29 @@ void initCtxOnce() {
   if (cuDeviceGet(&g_dev, 0) != CUDA_SUCCESS) return;
   CUcontext ctx;
   if (cuDevicePrimaryCtxRetain(&ctx, g_dev) != CUDA_SUCCESS) return;
-  if (cuCtxSetCurrent(ctx) != CUDA_SUCCESS) return;
+  g_primary = ctx;
   g_ctx_ok = true;
+}
+
+// A caller's own current context is left in place, because the device entry
+// points take its pointers and stream; a thread with none gets the primary.
+bool ensureCtx() {
+  std::call_once(g_ctx_once, initCtxOnce);
+  if (!g_ctx_ok) return false;
+  CUcontext current = nullptr;
+  if (cuCtxGetCurrent(&current) != CUDA_SUCCESS) return false;
+  return current || cuCtxSetCurrent(g_primary) == CUDA_SUCCESS;
+}
+
+// cuCtxGetId of the current context (unique for the life of the process, where
+// a CUcontext address may be reused), or 0 when there is none.
+unsigned long long currentCtxId() {
+  CUcontext current = nullptr;
+  unsigned long long id = 0;
+  if (cuCtxGetCurrent(&current) != CUDA_SUCCESS || !current ||
+      cuCtxGetId(current, &id) != CUDA_SUCCESS)
+    return 0;
+  return id;
 }
 
 // NVRTC-compile one kernel template (TYPE substituted) for the live device arch.
@@ -410,25 +438,50 @@ bool moduleMetadataMatches(CUmodule module) {
          moduleSourceMatches(module);
 }
 
-// Per-dtype kernel cache.  A loaded module remains owned by the cache for the
-// process lifetime, matching the function cache lifetime.
-struct Kernel {
-  std::once_flag once;
+// Per-dtype kernel cache. A module and its function belong to the context
+// that was current when they were loaded, so each is cached per context
+// (cuCtxGetId). One cache entry per kernel let a function loaded under a
+// caller's context be launched after that context was destroyed
+// (CUDA_ERROR_INVALID_HANDLE, rc=3). A loaded module stays owned by the cache
+// for the process lifetime, or until its context is destroyed.
+struct Loaded {
   bool ok = false;
   CUfunction fn = nullptr;
   CUmodule module = nullptr;
-  AotState aot_state = AotState::kUninitialized;
-  AotFormat aot_format = AotFormat::kNone;
+};
+struct Kernel {
+  std::mutex mu;
+  std::map<unsigned long long, Loaded> loaded;
+  std::atomic<AotState> aot_state{AotState::kUninitialized};
+  std::atomic<AotFormat> aot_format{AotFormat::kNone};
 };
 Kernel g_k16bf, g_k16f, g_ktf32, g_ke4, g_ke5, g_knvfp4;
 
+// Returns the cached entry for the current context, or the empty entry to fill
+// with `*created` set. Caller holds k->mu; nullptr when there is no context.
+Loaded* kernelEntryLocked(Kernel* k, bool* created) {
+  const unsigned long long id = currentCtxId();
+  if (!id) return nullptr;
+  auto found = k->loaded.find(id);
+  *created = found == k->loaded.end();
+  return *created ? &k->loaded[id] : &found->second;
+}
+
 CUfunction getKernel(Kernel* k, const char* tmpl, const char* type) {
-  std::call_once(k->once, [&] { k->ok = compileKernel(tmpl, type, &k->fn); });
-  return k->ok ? k->fn : nullptr;
+  std::lock_guard<std::mutex> lock(k->mu);
+  bool created = false;
+  Loaded* entry = kernelEntryLocked(k, &created);
+  if (!entry) return nullptr;
+  if (created) entry->ok = compileKernel(tmpl, type, &entry->fn);
+  return entry->ok ? entry->fn : nullptr;
 }
 
 CUfunction getF16Kernel() {
-  std::call_once(g_k16f.once, [] {
+  std::lock_guard<std::mutex> lock(g_k16f.mu);
+  bool created = false;
+  Loaded* entry = kernelEntryLocked(&g_k16f, &created);
+  if (!entry) return nullptr;
+  if (created) [entry] {
     const AotMode mode = aotMode();
     if (mode != AotMode::kDisable && sm120F16AotCompatible()) {
       bool stale = false;
@@ -445,9 +498,9 @@ CUfunction getF16Kernel() {
             continue;
           }
           if (cuModuleGetFunction(&function, module, "gemm") == CUDA_SUCCESS) {
-            g_k16f.module = module;
-            g_k16f.fn = function;
-            g_k16f.ok = true;
+            entry->module = module;
+            entry->fn = function;
+            entry->ok = true;
             g_k16f.aot_state = AotState::kAot;
             g_k16f.aot_format = candidate.format;
             return;
@@ -469,16 +522,18 @@ CUfunction getF16Kernel() {
       return;
     }
     // Fallback source is generated from the exact .cu that built the cubin.
-    g_k16f.ok = compileKernel(kSrcF16Aot, nullptr, &g_k16f.fn);
-  });
-  return g_k16f.ok ? g_k16f.fn : nullptr;
+    entry->ok = compileKernel(kSrcF16Aot, nullptr, &entry->fn);
+  }();
+  return entry->ok ? entry->fn : nullptr;
 }
 
 CUfunction getNvfp4Kernel() {
-  std::call_once(g_knvfp4.once, [&] {
-    g_knvfp4.ok = compileKernel(kSrcNvfp4, nullptr, &g_knvfp4.fn, true);
-  });
-  return g_knvfp4.ok ? g_knvfp4.fn : nullptr;
+  std::lock_guard<std::mutex> lock(g_knvfp4.mu);
+  bool created = false;
+  Loaded* entry = kernelEntryLocked(&g_knvfp4, &created);
+  if (!entry) return nullptr;
+  if (created) entry->ok = compileKernel(kSrcNvfp4, nullptr, &entry->fn, true);
+  return entry->ok ? entry->fn : nullptr;
 }
 
 // elemSize: bytes per A/B element (2 bf16/f16, 4 tf32, 1 fp8).
@@ -552,30 +607,26 @@ done:
 
 int dispatch(Kernel* k, const char* tmpl, const char* type,
              const void* A, const void* B, void* D, int M, int N, int K, int esz) {
-  std::call_once(g_ctx_once, initCtxOnce);
-  if (!g_ctx_ok) return 2;
+  if (!ensureCtx()) return 2;
   return runGemm(getKernel(k, tmpl, type), A, B, D, M, N, K, esz);
 }
 
 int dispatchDevice(Kernel* k, const char* tmpl, const char* type,
                    const void* A, const void* B, void* D,
                    int M, int N, int K, void* stream) {
-  std::call_once(g_ctx_once, initCtxOnce);
-  if (!g_ctx_ok) return 2;
+  if (!ensureCtx()) return 2;
   return runGemmDevice(
       getKernel(k, tmpl, type), A, B, D, M, N, K, stream);
 }
 
 int dispatchF16(const void* A, const void* B, void* D, int M, int N, int K) {
-  std::call_once(g_ctx_once, initCtxOnce);
-  if (!g_ctx_ok) return 2;
+  if (!ensureCtx()) return 2;
   return runGemm(getF16Kernel(), A, B, D, M, N, K, 2);
 }
 
 int dispatchF16Device(const void* A, const void* B, void* D,
                       int M, int N, int K, void* stream) {
-  std::call_once(g_ctx_once, initCtxOnce);
-  if (!g_ctx_ok) return 2;
+  if (!ensureCtx()) return 2;
   return runGemmDevice(getF16Kernel(), A, B, D, M, N, K, stream);
 }
 
@@ -601,8 +652,7 @@ int tessera_nvidia_mma_gemm_e5m2(const void* A, const void* B, void* D, int M, i
 int tessera_nvidia_mma_gemm_nvfp4(const void* A, const void* B,
                                   const void* SFa, const void* SFb, void* D,
                                   int M, int N, int K) {
-  std::call_once(g_ctx_once, initCtxOnce);
-  if (!g_ctx_ok) return 2;
+  if (!ensureCtx()) return 2;
   return runNvfp4(getNvfp4Kernel(), A, B, SFa, SFb, D, M, N, K);
 }
 
@@ -644,8 +694,7 @@ const char* tessera_nvidia_mma_gemm_f16_aot_format() {
 }
 
 const char* tessera_nvidia_mma_gemm_f16_aot_cache_key() {
-  std::call_once(g_ctx_once, initCtxOnce);
-  if (g_ctx_ok) (void)getF16Kernel();
+  if (ensureCtx()) (void)getF16Kernel();
   static const std::string key =
       std::string("tessera_nvidia_mma_f16_sm120:v") +
       std::to_string(kSm120F16AotVersion) + ":abi" +
@@ -656,8 +705,7 @@ const char* tessera_nvidia_mma_gemm_f16_aot_cache_key() {
 
 int tessera_nvidia_device_alloc(void** out, size_t bytes) {
   if (out == nullptr || bytes == 0) return 1;
-  std::call_once(g_ctx_once, initCtxOnce);
-  if (!g_ctx_ok) return 2;
+  if (!ensureCtx()) return 2;
   CUdeviceptr ptr = 0;
   if (cuMemAlloc(&ptr, bytes) != CUDA_SUCCESS) return 3;
   *out = reinterpret_cast<void*>(ptr);
@@ -671,8 +719,7 @@ int tessera_nvidia_device_free(void* ptr) {
 
 int tessera_nvidia_stream_create(void** out) {
   if (out == nullptr) return 1;
-  std::call_once(g_ctx_once, initCtxOnce);
-  if (!g_ctx_ok) return 2;
+  if (!ensureCtx()) return 2;
   CUstream stream = nullptr;
   if (cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS) return 3;
   *out = reinterpret_cast<void*>(stream);
@@ -707,8 +754,7 @@ int tessera_nvidia_device_download(void* dst, const void* src, size_t bytes,
 
 int tessera_nvidia_event_create(void** out) {
   if (!out) return 1;
-  std::call_once(g_ctx_once, initCtxOnce);
-  if (!g_ctx_ok) return 2;
+  if (!ensureCtx()) return 2;
   CUevent event = nullptr;
   if (cuEventCreate(&event, CU_EVENT_DEFAULT) != CUDA_SUCCESS) return 3;
   *out = reinterpret_cast<void*>(event);

@@ -22,6 +22,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #include <cuda.h>
 
@@ -136,9 +137,18 @@ constexpr const char* kDynamicSharedPrefix =
 
 std::mutex g_mu;
 std::map<std::string, std::string> g_ptx;           // kernel name -> PTX text
-std::map<std::string, CUmodule>    g_modules;        // kernel name -> JIT'd module
-std::map<std::string, CUfunction>  g_funcs;          // kernel name -> entry fn
+// JIT'd modules and entry functions belong to the context that was current
+// when they were loaded. Keying them by kernel name alone let a function loaded
+// while a caller's own context was current be reused after that context was
+// destroyed, and every later launch of that kernel failed with
+// CUDA_ERROR_INVALID_HANDLE (sm_120 device suite, 2026-12-16). The key carries
+// cuCtxGetId, which is unique for the life of the process; a raw CUcontext
+// pointer is not, since a new context may reuse a destroyed one's address.
+using KernelKey = std::pair<unsigned long long, std::string>;
+std::map<KernelKey, CUmodule>   g_modules;        // (context, kernel) -> JIT'd module
+std::map<KernelKey, CUfunction> g_funcs;          // (context, kernel) -> entry fn
 bool g_ctx_ready = false;
+CUcontext g_primary = nullptr;
 
 // What the last nonzero rc actually was. Every public entry clears it and
 // every driver-call check below records the call name and its CUresult, so a
@@ -228,24 +238,49 @@ bool stagingPointersLocked(const size_t* sizes, size_t count,
 
 // Ensure a current CUDA context on device 0 (lazy, once). Returns false when no
 // usable GPU is present — the caller maps that to rc 2 (skip-clean upstream).
+// The primary context is retained once per process, but "current" is per
+// thread: a thread with no current context is bound to it on every call, not
+// only on the first call the process ever made. A caller's own current context
+// is left in place, because the resident entry points take its device pointers.
 bool ensureContext() {
-    if (g_ctx_ready) return true;
-    if (!cuOk(cuInit(0), "cuInit")) return false;
-    int n = 0;
-    if (!cuOk(cuDeviceGetCount(&n), "cuDeviceGetCount") || n < 1) return false;
-    CUdevice dev;
-    if (!cuOk(cuDeviceGet(&dev, 0), "cuDeviceGet")) return false;
-    CUcontext ctx;
-    if (!cuOk(cuDevicePrimaryCtxRetain(&ctx, dev), "cuDevicePrimaryCtxRetain")) return false;
-    if (!cuOk(cuCtxSetCurrent(ctx), "cuCtxSetCurrent")) return false;
-    g_ctx_ready = true;
+    if (!g_ctx_ready) {
+        if (!cuOk(cuInit(0), "cuInit")) return false;
+        int n = 0;
+        if (!cuOk(cuDeviceGetCount(&n), "cuDeviceGetCount") || n < 1) return false;
+        CUdevice dev;
+        if (!cuOk(cuDeviceGet(&dev, 0), "cuDeviceGet")) return false;
+        CUcontext ctx;
+        if (!cuOk(cuDevicePrimaryCtxRetain(&ctx, dev), "cuDevicePrimaryCtxRetain")) return false;
+        g_primary = ctx;
+        g_ctx_ready = true;
+    }
+    CUcontext current = nullptr;
+    if (!cuOk(cuCtxGetCurrent(&current), "cuCtxGetCurrent")) return false;
+    if (!current && !cuOk(cuCtxSetCurrent(g_primary), "cuCtxSetCurrent")) return false;
     return true;
+}
+
+// cuCtxGetId of the calling thread's current context, or 0 with the failure
+// recorded when there is none.
+unsigned long long currentContextId() {
+    CUcontext current = nullptr;
+    if (!cuOk(cuCtxGetCurrent(&current), "cuCtxGetCurrent")) return 0;
+    if (!current) {
+        noteFailure("kernel lookup", "no current CUDA context");
+        return 0;
+    }
+    unsigned long long id = 0;
+    if (!cuOk(cuCtxGetId(current, &id), "cuCtxGetId")) return 0;
+    return id;
 }
 
 // Get-or-JIT the module + entry function for kernel_name (cached). Caller holds
 // g_mu. Returns nullptr if no PTX is registered or the JIT/lookup fails.
 CUfunction getFunctionLocked(const std::string& name) {
-    auto cached = g_funcs.find(name);
+    const unsigned long long context = currentContextId();
+    if (!context) return nullptr;
+    const KernelKey key{context, name};
+    auto cached = g_funcs.find(key);
     if (cached != g_funcs.end()) return cached->second;
     auto ptx = g_ptx.find(name);
     if (ptx == g_ptx.end()) return nullptr;
@@ -265,8 +300,8 @@ CUfunction getFunctionLocked(const std::string& name) {
         cuModuleUnload(mod);
         return nullptr;
     }
-    g_modules[name] = mod;
-    g_funcs[name] = fn;
+    g_modules[key] = mod;
+    g_funcs[key] = fn;
     return fn;
 }
 
@@ -3272,12 +3307,19 @@ int tessera_nvidia_ptx_register(const char* kernel_name, const char* ptx) {
     if (existing != g_ptx.end() && existing->second == ptx)
         return 0;  // Preserve the driver-JIT module/function cache on warm hits.
     g_ptx[kernel_name] = ptx;
-    // Invalidate any cached module so a re-register recompiles the new PTX.
-    auto m = g_modules.find(kernel_name);
-    if (m != g_modules.end()) {
-        cuModuleUnload(m->second);
-        g_modules.erase(m);
-        g_funcs.erase(kernel_name);
+    // Invalidate every cached module of this kernel so a re-register
+    // recompiles the new PTX in each context. Only a module of the current
+    // context can be unloaded here; another context's module is released with
+    // that context, and unloading one whose context was destroyed is invalid.
+    CUcontext current = nullptr;
+    unsigned long long currentId = 0;
+    if (cuCtxGetCurrent(&current) == CUDA_SUCCESS && current)
+        cuCtxGetId(current, &currentId);
+    for (auto m = g_modules.begin(); m != g_modules.end();) {
+        if (m->first.second != kernel_name) { ++m; continue; }
+        if (currentId && m->first.first == currentId) cuModuleUnload(m->second);
+        g_funcs.erase(m->first);
+        m = g_modules.erase(m);
     }
     return 0;
 }

@@ -53,7 +53,16 @@ def reference(q,k,v,seed,causal):
 def download(session,value):
     spec=value.__cuda_array_interface__
     physical=np.dtype(spec["typestr"])
-    dtype=np.dtype(getattr(value,"dtype",physical))
+    declared=getattr(value,"dtype",physical)
+    if isinstance(declared,str) and declared in {"fp32","fp16","bf16"}:
+        # Resident Tessera tensors report the canonical dtype name, which
+        # NumPy does not parse; map it to the storage it names.
+        if declared=="bf16":
+            import ml_dtypes
+            declared=ml_dtypes.bfloat16
+        else:
+            declared=np.float32 if declared=="fp32" else np.float16
+    dtype=np.dtype(declared)
     if np.dtype(dtype.str)!=physical or (dtype.kind=="V" and dtype==physical):
         raise ValueError("CUDA reference download requires matching semantic storage")
     output=np.empty(spec["shape"],dtype)

@@ -8,16 +8,7 @@ from tests._support.nvidia import nvidia_cuda_host_ready
 pytestmark=pytest.mark.skipif(not nvidia_cuda_host_ready(),reason="owning NVIDIA host required")
 
 
-@pytest.fixture
-def legacy_native_lhs_dispatch(monkeypatch):
-    """Preserve predecessor manifest/portable ABI coverage after ordinary migration.
-
-    The unmodified dispatcher is covered by test_native_tensor_program_jit.
-    Only tests asserting this predecessor's ABI select its dispatch here.
-    """
-    from tessera.compiler.jit import JitFn, _JIT_FALLBACK
-    monkeypatch.setattr(JitFn, "_try_native_tensor_program_call",
-                        lambda self, args, kwargs: _JIT_FALLBACK)
+# legacy_native_lhs_dispatch lives in tests/device/nvidia/conftest.py.
 
 
 

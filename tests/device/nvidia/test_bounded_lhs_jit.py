@@ -46,7 +46,7 @@ def bounded_softmax_fused(source,rhs,bias,residual):
 @pytest.mark.parametrize("dtype",["fp16","bf16"])
 @pytest.mark.parametrize("fused",[False,True])
 @pytest.mark.parametrize("order",["C","F"])
-def test_ordinary_call_reuses_bounded_native_packages(kind,dtype,fused,order,monkeypatch):
+def test_ordinary_call_reuses_bounded_native_packages(legacy_native_lhs_dispatch,kind,dtype,fused,order,monkeypatch):
     function=({"rmsnorm":bounded_rms_fused,"layernorm":bounded_layer_fused,"softmax":bounded_softmax_fused}
               if fused else {"rmsnorm":bounded_rms,"layernorm":bounded_layer,"softmax":bounded_softmax})[kind]
     # Independent wrappers keep cold trace behavior observable in each test.
@@ -110,13 +110,16 @@ def test_deterministic_bounded_calls_keep_call_time_gate_without_retrace(monkeyp
     monkeypatch.setattr(bounded_deterministic,"_enforce_call_time_stochastic_certificate",gate)
     def forbidden(*args,**kwargs):raise AssertionError("warm deterministic call retraced")
     monkeypatch.setattr(bounded_deterministic,"_traced_autodiff_module",forbidden)
-    bounded_deterministic(source[:3,:11],rhs[:11,:7])
+    # Compact warm roots: since 2026-10-21 a native shape frame owns the first
+    # call, and a strided host view is deliberately declined to the predecessor
+    # (leading-dimension ABI), whose first call traces by design.
+    bounded_deterministic(np.ascontiguousarray(source[:3,:11]),np.ascontiguousarray(rhs[:11,:7]))
     assert calls==[1]
     bounded_deterministic.close_native_storage()
 
 
 @pytest.mark.parametrize("axes",[("M",),("N",),("K",),("M","N"),("M","K"),("N","K"),("M","N","K")])
-def test_independently_bounded_axes_reuse_one_program(axes):
+def test_independently_bounded_axes_reuse_one_program(legacy_native_lhs_dispatch,axes):
     capacities={"M":128,"N":64,"K":1024}
     function=ts.jit(target="nvidia_sm120",shape_bounds={a:capacities[a] for a in axes})(bounded_rms._fn)
     source=np.ones((17,35),np.float16)
@@ -136,7 +139,7 @@ def test_independently_bounded_axes_reuse_one_program(axes):
 
 
 @pytest.mark.parametrize("malformation",["m_bound","n_bound","k_bound","k_mismatch","zero","rank","dtype"])
-def test_invalid_warm_frames_clear_success_before_gpu(malformation,monkeypatch):
+def test_invalid_warm_frames_clear_success_before_gpu(legacy_native_lhs_dispatch,malformation,monkeypatch):
     function=ts.jit(target="nvidia_sm120",shape_bounds={"M":17,"N":19,"K":35})(bounded_rms._fn)
     source=np.ones((17,35),np.float16)
     rhs=np.ones((35,19),np.float16)
@@ -153,8 +156,9 @@ def test_invalid_warm_frames_clear_success_before_gpu(malformation,monkeypatch):
     elif malformation=="rank":source=source[0]
     else:
         # dtype changes are a new specialization; reject before its trace by
-        # using an unsupported source/RHS storage pair.
-        source=source.astype(np.float32)
+        # using an unsupported source storage. (An f32 source with an f16 RHS
+        # became a supported mixed pair on 2026-10-18, so it no longer serves.)
+        source=source.astype(np.float64)
         monkeypatch.undo()
     try:
         with pytest.raises((ValueError,RuntimeError)):
@@ -165,7 +169,7 @@ def test_invalid_warm_frames_clear_success_before_gpu(malformation,monkeypatch):
         function.close_native_storage()
 
 
-def test_storage_static_axes_and_close_are_real_specialization_boundaries(monkeypatch):
+def test_storage_static_axes_and_close_are_real_specialization_boundaries(legacy_native_lhs_dispatch,monkeypatch):
     bounds={"M":128,"K":1024}
     function=ts.jit(target="nvidia_sm120",shape_bounds=bounds)(bounded_rms._fn)
     bounds["M"]=1
@@ -218,7 +222,7 @@ def test_bound_config_is_shared_by_explicit_compile_api():
     assert program.edge.dynamic_m and program.edge.dynamic_k and program.edge.dynamic_n
 
 
-def test_public_program_and_native_owner_eviction_retire_together():
+def test_public_program_and_native_owner_eviction_retire_together(legacy_native_lhs_dispatch):
     function=ts.jit(target="nvidia_sm120",shape_bounds={"M":4,"K":16})(bounded_rms._fn)
     source=np.ones((3,11),np.float16)
     retired=None

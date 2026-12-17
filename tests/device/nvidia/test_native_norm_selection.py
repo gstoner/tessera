@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from tessera import runtime as rt
 from tessera.compiler import scheduled_kernel
-from tessera.compiler.nvidia_tensor_lhs import package_traced_lhs,runtime_artifact
+from tessera.compiler.nvidia_tensor_lhs import package_traced_lhs,project_rhs_storage,runtime_artifact
 from tests._support.nvidia import nvidia_cuda_host_ready
 from tests.device.nvidia.test_cooperative_norm import graph,oracle,launch
 from tests.device.nvidia.test_lhs_tensor_jit import rms_lhs,layer_lhs,rms_lhs_fused,layer_lhs_fused,_storage,_oracle
@@ -51,7 +51,7 @@ def test_python_reads_native_decision_instead_of_choosing_by_shape(monkeypatch):
 @pytest.mark.parametrize("dtype",["fp16","bf16"])
 @pytest.mark.parametrize("kind",["rmsnorm","layernorm"])
 @pytest.mark.parametrize("fused",[False,True])
-def test_selected_lhs_program_ordinary_cached_portable_and_serial_pair(dtype,kind,fused,monkeypatch):
+def test_selected_lhs_program_ordinary_cached_portable_and_serial_pair(legacy_native_lhs_dispatch,dtype,kind,fused,monkeypatch):
     source=(np.random.default_rng(512).normal(size=(17,1024))*.2).astype(_storage(dtype))
     rhs=(np.random.default_rng(513).normal(size=(1024,19))*.2).astype(_storage(dtype))
     bias=np.full(19,.01,np.float32)
@@ -64,7 +64,9 @@ def test_selected_lhs_program_ordinary_cached_portable_and_serial_pair(dtype,kin
     np.testing.assert_allclose(selected,expected,rtol=.015,atol=.015)
     packages=function.native_lhs_packages()
     assert packages[0].descriptor.provenance["schedule"]=="cooperative_128"
-    module=deepcopy(function._traced_autodiff_module(args,{}))
+    # The ordinary call projects the RHS storage order before packaging
+    # (JitFn._try_nvidia_lhs_call); the serial pair must see the same Graph.
+    module=project_rhs_storage(deepcopy(function._traced_autodiff_module(args,{})),args)
     baseline=package_traced_lhs(module,producer_schedule="serial")
     assert baseline.edge.producer.descriptor.provenance["schedule"]=="serial"
     assert baseline.edge.consumer.image.image_digest==packages[1].image.image_digest
@@ -82,5 +84,5 @@ def test_selected_lhs_program_ordinary_cached_portable_and_serial_pair(dtype,kin
 def test_explicit_physical_policy_cannot_be_ignored():
     from tests.device.nvidia.test_lhs_tensor_jit import softmax_lhs
     args=(np.ones((3,257),np.float16),np.ones((257,19),np.float16))
-    with pytest.raises(ValueError,match="normalization or reduction"):
+    with pytest.raises(ValueError,match="explicit Schedule policy requires a normalization"):
         package_traced_lhs(softmax_lhs._traced_autodiff_module(args,{}),producer_schedule="cooperative_128")

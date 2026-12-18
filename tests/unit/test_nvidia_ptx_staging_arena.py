@@ -20,7 +20,14 @@ def test_gemm_host_buffer_handlers_share_one_retained_staging_arena():
     assert "bool stagingPointersLocked" in source
     assert "CUdeviceptr replacement" in source
     assert "allocation == CUDA_ERROR_OUT_OF_MEMORY && previous" in source
-    assert "g_staging = {};" in source
+    # One arena per CUDA context (cuCtxGetId), not one process-global region:
+    # a region grown under a caller-created context dies with that context.
+    assert "std::map<unsigned long long, StagingArena> g_staging;" in source
+    assert "StagingArena g_staging;" not in source
+    staging = _body(source, "bool stagingPointersLocked", "bool ensureContext()")
+    assert "currentContextId()" in staging
+    assert "StagingArena& arena = g_staging[context];" in staging
+    assert "arena = {};" in staging
     assert "allocation = cuMemAlloc(&replacement, total);" in source
 
     mma = _body(source, "int invokeMma(", "// Launch the general aligned")

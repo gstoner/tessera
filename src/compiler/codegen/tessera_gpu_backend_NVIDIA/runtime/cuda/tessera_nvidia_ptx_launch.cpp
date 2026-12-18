@@ -186,15 +186,23 @@ bool cuOk(CUresult result, const char* what) {
 // therefore safe for the synchronous host-buffer GEMM ABIs below. This is not
 // a CUDA async mempool: streams and concurrent leases need a different
 // ownership contract before they can share this storage.
+//
+// One arena per CUDA context (keyed by cuCtxGetId, which is never reused):
+// ensureContext leaves a caller's own current context in place, so a region
+// allocated under a caller-created context dies with that context. A single
+// process-global arena would keep its freed base and capacity, and the next
+// invoke in another context would reuse the freed pointers. An entry for a
+// destroyed context is never looked up again; its memory went with it.
+unsigned long long currentContextId();
 constexpr size_t kStagingAlignment = 256;
 struct StagingArena {
     CUdeviceptr base = 0;
     size_t capacity = 0;
 };
-StagingArena g_staging;
+std::map<unsigned long long, StagingArena> g_staging;
 
-// Assign aligned slices of the retained staging region. Caller holds g_mu and
-// has made the bridge primary context current. Prefer retaining the old arena
+// Assign aligned slices of the current context's staging region. Caller holds
+// g_mu and has called ensureContext. Prefer retaining the old arena
 // until growth succeeds. If that transient double-residency is the only reason
 // an allocation reports OOM, release the idle old arena and retry once.
 bool stagingPointersLocked(const size_t* sizes, size_t count,
@@ -209,28 +217,31 @@ bool stagingPointersLocked(const size_t* sizes, size_t count,
         if (sizes[i] > SIZE_MAX - offset) return false;
         total = offset + sizes[i];
     }
-    if (!g_staging.base || g_staging.capacity < total) {
+    const unsigned long long context = currentContextId();
+    if (!context) return false;
+    StagingArena& arena = g_staging[context];
+    if (!arena.base || arena.capacity < total) {
         CUdeviceptr replacement = 0;
-        const CUdeviceptr previous = g_staging.base;
+        const CUdeviceptr previous = arena.base;
         CUresult allocation = cuMemAlloc(&replacement, total);
         if (allocation == CUDA_ERROR_OUT_OF_MEMORY && previous) {
             if (!cuOk(cuMemFree(previous), "cuMemFree")) return false;
-            g_staging = {};
+            arena = {};
             allocation = cuMemAlloc(&replacement, total);
         }
         if (!cuOk(allocation, "cuMemAlloc(staging arena)")) return false;
-        if (previous && g_staging.base &&
+        if (previous && arena.base &&
             !cuOk(cuMemFree(previous), "cuMemFree")) {
             cuMemFree(replacement);
             return false;
         }
-        g_staging.base = replacement;
-        g_staging.capacity = total;
+        arena.base = replacement;
+        arena.capacity = total;
     }
     total = 0;
     for (size_t i = 0; i < count; ++i) {
         total = (total + kStagingAlignment - 1) & ~(kStagingAlignment - 1);
-        pointers[i] = g_staging.base + total;
+        pointers[i] = arena.base + total;
         total += sizes[i];
     }
     return true;

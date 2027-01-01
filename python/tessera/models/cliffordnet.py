@@ -250,12 +250,7 @@ def clifford_block(
     """One CliffordNet block on NHWC input, built from ``tessera.ops`` only."""
     _check(config, x, weights)
     pad = config.context_kernel // 2
-    # The affine is applied as separate ops, as nn.LayerNorm does: the
-    # registered layer_norm VJP covers only the no-affine form, and the tape
-    # raises TypeError when ops.layer_norm(x, gamma, beta) is on the gradient path.
-    x_ln = ops.add(
-        ops.mul(ops.layer_norm(x, eps=config.eps), weights.ln_gamma), weights.ln_beta
-    )
+    x_ln = ops.layer_norm(x, weights.ln_gamma, weights.ln_beta, eps=config.eps)
 
     z_det = _linear(x_ln, weights.w_det, weights.b_det)
     ctx = x_ln

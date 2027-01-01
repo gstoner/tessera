@@ -2,7 +2,7 @@
 status: Normative
 classification: Normative
 authority: Compiler native-image and launch schema
-last_updated: 2026-07-19
+last_updated: 2027-01-01
 ---
 
 # Native image and launch descriptor specification
@@ -12,6 +12,26 @@ This specification defines the portable compiler/runtime handoff introduced by
 `python/tessera/compiler/native_artifact.py`; the carriers and generic launch
 orchestration are `python/tessera/compiler/driver.py`,
 `python/tessera/compiler/canonical_compile.py`, and `python/tessera/runtime.py`.
+
+**Verification (2027-01-01).** Every schema version string, registered value
+set (binary formats, compile states, device-library link modes, buffer
+directions, shape predicates, residency, workspace lifetime and
+initialization), digest definition, orchestration state, cache-manifest
+schema and diagnostic code in this document was re-read against
+`native_artifact.py`, `dynamic_local_memory.py`, `driver.py`
+(`CompileArtifactBundle.orchestration_state`), `canonical_compile.py`,
+`python/tessera/aot.py`, `python/tessera/runtime.py`
+(`register_native_launcher`, `_launch_native_descriptor`) and
+`python/tessera/compiler/diagnostic_codes.py` at that date. Additions the
+code had made since the last refresh (non-MLIR image producers, the
+dynamic local-memory expression, the in-tree exact-target launcher
+registrations) are recorded with an **Updated 2027-01-01** note. This
+document specifies a schema; it makes no execution claim. Which programs
+execute natively on which device is owned by the generated
+[`runtime_execution_matrix.md`](../audit/generated/runtime_execution_matrix.md)
+(Decision #26), and a launcher registered for one exact target carries no
+evidence for another (gfx1151 and gfx1201 are separate proof lanes; sm_120
+proof is the RTX 5070 only).
 
 ## 1. Versions and ownership
 
@@ -29,10 +49,21 @@ orchestration are `python/tessera/compiler/driver.py`,
 A `NativeImageArtifact` records the canonical target, exact architecture,
 registered pipeline, compiler and toolchain fingerprints, Target-IR digest,
 registered binary format, native bytes, entry points, compile state, and an
-optional resource record. It also carries the ordered device-library set used
+optional resource record. The compile state is one of `cold`, `warm_cache`,
+or `prepackaged` (`COMPILE_STATES`). It also carries the ordered device-library set used
 at the LLVM stage. Each record contains a backend-owned logical name, SHA-256
 content digest, and one registered link mode (`llvm_link_only_needed`,
 `compiler_driver`, or `embedded`); host installation paths are not serialized.
+
+The pipeline name must be registered in `compiler/pipeline_registry.py` and
+must declare the image's target. **Updated 2027-01-01:** a native image may
+instead name a registered **non-MLIR producer** (`NON_MLIR_IMAGE_PRODUCERS`).
+The one registered today is `hand-emitted-hip`, declared for `rocm_gfx1151`
+and `rocm_gfx1201`: a hipcc-compiled Tier-3 delegate (Decision #28) names
+that producer instead of an MLIR pipeline it never ran through, and any
+Graph/Tile/Target IR it was reached through is bound separately by
+`target_ir_digest` and descriptor provenance. Producer names must never
+collide with a registered pipeline.
 
 Three SHA-256 identities are distinct:
 
@@ -54,15 +85,27 @@ are `ptx`, `cubin`, `hsaco`, `elf`, `object`, `shared_object`, `metallib`, and
 
 A `LaunchDescriptor` names one image digest, entry symbol, and ABI identifier.
 Its arguments use one contiguous ordinal space across buffers and scalars.
-Buffer contracts record name, direction, canonical storage dtype, rank, layout,
-and power-of-two alignment. Shape guards support `eq`, `min`, `max`, and
+Buffer contracts record name, direction (`input`, `output`, or `inout`),
+canonical storage dtype, rank, layout, and power-of-two alignment. Shape guards support `eq`, `min`, `max`, and
 `multiple_of` predicates.
 
-Launch geometry is either fixed three-dimensional grid/workgroup data or one
-registered runtime-computed policy. Dynamic local memory, workspace bytes,
+Launch geometry is either fixed three-dimensional grid/workgroup data (both
+required) or one named runtime-computed policy (default `runtime_default`).
+The schema validates only that the policy name is non-empty; evaluating it is
+the exact-target launcher's job. Dynamic local memory, workspace bytes,
 alignment, lifetime (`launch` or `session`), initialization (`undefined`,
-`zero`, or session-only `preserve`), ordered submission, residency,
-synchronization tokens, and JSON-safe provenance are explicit. Session
+`zero`, or session-only `preserve`), ordered submission, residency (`none`,
+`inputs`, `outputs`, or `all`), synchronization tokens, and JSON-safe
+provenance are explicit.
+
+**Updated 2027-01-01:** dynamic local memory is either a fixed byte count
+(`dynamic_local_memory_bytes`) or an additional
+`dynamic_local_memory_expression` in the
+`tessera.dynamic_local_memory.expression.v1` schema
+(`python/tessera/compiler/dynamic_local_memory.py`): a small, total,
+signed-i64-checked expression over the descriptor's scalar arguments, so the
+compiler, cache, runtime and audit packets evaluate one byte count
+identically. The expression participates in `descriptor_digest`. Session
 workspace belongs to a stateful runtime handle and must survive every launch in
 that handle until its teardown protocol drains outstanding work.
 `ordered_submission` describes host queue/stream submission only. It does not
@@ -109,6 +152,16 @@ staleness failures occur before the backend submission callback.
 Launcher callbacks own module loading, device allocation, geometry-policy
 evaluation, workspace allocation, stream/queue submission, and cleanup. This
 portable layer does not implement those architecture-specific actions.
+
+**Updated 2027-01-01:** `python/tessera/runtime.py` now registers exact-target
+submission hooks lazily, keyed on the descriptor's ABI identifier, for several
+targets (Apple CPU/GPU and x86 with `shared_object`, ROCm gfx1151/gfx1201 with
+`hsaco`, NVIDIA with `ptx`). A registration is a routing fact, not an
+execution claim: this document does not list which ABI identifiers run where
+— read `runtime_execution_matrix.md`. The registry is still one hook per exact
+target (re-registration requires `replace=True`), and a format outside the
+hook's accepted set returns the same explicit `unimplemented` result as a
+missing hook.
 
 ## 5. Diagnostics
 

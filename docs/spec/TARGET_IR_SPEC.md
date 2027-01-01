@@ -1,13 +1,48 @@
 ---
 status: Normative
 classification: Normative
-last_updated: 2026-08-24
+last_updated: 2027-01-01
 ---
 
 # Tessera Target IR Specification
 **Status:** Normative — grounded in `src/compiler/tile_opt_fa4/`, `src/compiler/programming_model/ir/schedule/`, and `src/compiler/codegen/tessera_gpu_backend_NVIDIA/` Phase 2–8 implementations
-**Last updated:** July 13, 2026
-**Cross-references:** `docs/spec/GRAPH_IR_SPEC.md`, `docs/spec/LOWERING_PIPELINE_SPEC.md`
+**Last updated:** January 1, 2027
+**Cross-references:** `docs/spec/GRAPH_IR_SPEC.md`, `docs/spec/LOWERING_PIPELINE_SPEC.md`, `docs/spec/VALUE_TARGET_IR_CONTRACT.md`
+
+**Verification (2027-01-01).** Every dialect name, op mnemonic, pass name,
+pipeline name, file path and test named here was re-read against the tree at
+that date: the Target IR ODS files
+(`src/compiler/codegen/tessera_gpu_backend_NVIDIA/include/tessera/gpu/IR/TesseraNVIDIADialect.td`,
+`src/compiler/codegen/Tessera_ROCM_Backend/include/TesseraROCM/IR/TesseraROCM{Dialect,Ops}.td`,
+`src/compiler/codegen/Tessera_Apple_Backend/include/Tessera/Target/Apple/TesseraAppleOps.td`,
+`src/compiler/codegen/tessera_x86_backend/include/TesseraX86/IR/TesseraX86{Dialect,Ops}.td`,
+and `Tessera_CPUReferenceOp` in `src/compiler/ir/TesseraOps.td`), the Tile
+dialect ODS (`src/compiler/ir/include/Tessera/Dialect/Tile/TileOps.td`), the
+`tessera_attn` and `schedule` ODS, the NVIDIA lowering passes, the Python
+emitter `python/tessera/compiler/target_ir.py`,
+`python/tessera/compiler/value_target_contract.py`, and
+`tests/unit/test_target_ir_contract.py` (real parse + dialect load + verify of
+every emitter and golden). Stale statements found are corrected in place with
+dated banners. This spec defines IR contracts only; it carries no per-device
+execution status. Which ops, dtypes and shapes execute natively on which
+device is owned by the generated
+[`runtime_execution_matrix.md`](../audit/generated/runtime_execution_matrix.md)
+(Decision #26), and evidence never transfers between architectures (gfx1151
+and gfx1201 are separate proof lanes; `nvidia_sm120` proof is the RTX 5070
+only). How many Target IR ops *require* the contract they carry is measured in
+the generated
+[`target_ir_membership.md`](../audit/generated/target_ir_membership.md) —
+read the count there, not here.
+
+**Why this layer exists (Decision #19, amended 2026-08-30).** `tessera_<backend>`
+Target IR is **toolchain-free** (parseable, verifiable and lit-testable without
+nvcc/hipcc/xcrun or the device) and **contract-carrying**: it is the last level
+where Tessera's own contracts — `accum`, `math_mode`, `layout`,
+`distribution`, arbiter provenance — still exist. Ops may, and for machine
+primitives should, name the machine. An op belongs here only if it carries at
+least one contract the upstream dialect (`vector`, `x86vector`, NVVM, ROCDL,
+LLVM) cannot express, and its description must name which. "Hardware-free",
+used in older sections below, means toolchain-free in this sense.
 
 ---
 
@@ -55,10 +90,17 @@ Resolution:
 Python object-model debug markers (`tile.debug_artifact`,
 `tile.debug_barrier`, plus Schedule-IR carriers) are **dropped before
 Target IR codegen** by `python/tessera/compiler/target_ir.py`. This is
-a normative contract — no Target IR consumer (NVIDIA WGMMA, Apple MSL,
-ROCm MFMA, x86 AMX) is permitted to depend on
-marker presence. Verified by
-`tests/unit/test_target_ir.py::test_debug_markers_elided_before_target`.
+a normative contract — no Target IR consumer (NVIDIA, Apple MSL,
+ROCm WMMA/MFMA, x86) is permitted to depend on
+marker presence. The elision is the op-name filter on
+`{"tile.debug_artifact", "tile.debug_barrier"}` in each backend lowering of
+`target_ir.py`.
+
+**Corrected 2027-01-01:** this paragraph previously cited
+`tests/unit/test_target_ir.py::test_debug_markers_elided_before_target` as the
+verifying test. No such test exists; `tests/unit/test_tile_ir.py` only proves
+the markers *reach* Tile IR. The Target-IR elision is currently unpinned by a
+dedicated test (open test gap, not a behaviour change).
 
 ### Compile-artifact metadata
 
@@ -73,11 +115,11 @@ runtime ABI. Use `RUNTIME_ABI_SPEC.md` for the C ABI contract.
 
 | Backend | Hardware-free Target IR | Real-runtime execution | Notes |
 |---------|-------------------------|------------------------|-------|
-| x86 AMX / AVX-512 | ✅ `tessera.x86.*` | ✅ supported x86 runtime rows | Exact ABI/JIT proof is tracked per row |
+| x86 AVX-512 (AMX IR contract only) | ✅ `tessera_x86.*` (dialect `tessera_x86`: value-carrying `amx_*` tile ops over `!tessera_x86.tile`, directives `abi_call` / `kernel` / `kv_cache_read` / `unsupported` / `profiler_probe`) | ✅ supported x86 runtime rows | Exact ABI/JIT proof is tracked per row; native proof is AVX-512. AMX is a retired target (ACE supersedes it) — its ops stay as an IR contract with no `amx.*` lowering |
 | Apple CPU | ✅ `tessera_apple.cpu.*` | ✅ Phase 8.2 (Accelerate cblas + BNNS f16/bf16) | bf16 GEMM via BNNS |
-| Apple GPU | ✅ `tessera_apple.gpu.*` plus packaged-kernel binding contracts | ✅ MPS, MPSGraph, custom MSL, additive Metal 4 lanes, and PK1–PK7 packaged `.mtlpackage` lifecycle on capable Darwin hosts | Metal buffer pool, Metal 4 capability gates, `AppleTensorBindingSpec` / `AppleKernelBindingSpec` reflection validation |
-| NVIDIA GPU family | ✅ `tessera_nvidia.*` ODS, NVVM contracts, and CUDA runtime routes | ✅ supported `nvidia_sm120` CUDA rows; other SM-specific contracts are artifact-only until exact-device proof | Consumer Blackwell uses `mma.sync`; Hopper WGMMA and datacenter TCGEN05/TMEM are not inferred from that proof |
-| AMD ROCm family | ✅ `tessera_rocm.*` ODS, ROCDL contracts, and HIP runtime routes | ✅ supported generic-ROCm rows proven on `rocm_gfx1151`; other CDNA/RDNA targets are artifact-only until exact-device proof | gfx1151 is RDNA 3.5 / Wave32 WMMA, not a CDNA MFMA proxy |
+| Apple GPU | ✅ `tessera_apple.gpu.*` — dispatch containers (`msl_kernel`, `mps_matmul`, `dispatch`, `kernel_call`, `package_call`), Apple7 machine primitives (`simdgroup_{fill,load,matmul,store}` over `!tessera_apple.simdgroup_matrix`, `threadgroup_alloc`, `threadgroup_barrier`; producer `MatmulToAppleSimdgroup.cpp`), and Metal 4 cooperative-tensor `tensor_view` / `matmul2d` / `matmul2d_epilogue` (producer `CanonicalGemmToAppleMatmul2d.cpp`) — plus packaged-kernel binding contracts | ✅ MPS, MPSGraph, custom MSL, additive Metal 4 lanes, and PK1–PK7 packaged `.mtlpackage` lifecycle on capable Darwin hosts | Metal buffer pool, Metal 4 capability gates, `AppleTensorBindingSpec` / `AppleKernelBindingSpec` reflection validation |
+| NVIDIA GPU family | ✅ `tessera_nvidia.*` ODS (dialect off by default in the build), NVVM contracts, and CUDA runtime routes | ✅ supported `nvidia_sm120` CUDA rows; other SM-specific contracts are artifact-only until exact-device proof | Consumer Blackwell uses `mma.sync`; Hopper WGMMA and datacenter TCGEN05/TMEM are not inferred from that proof |
+| AMD ROCm family | ✅ `tessera_rocm.*` ODS, ROCDL contracts, and HIP runtime routes | ✅ rows proven on `rocm_gfx1151` and, separately, on `rocm_gfx1201` (see the execution matrix); other CDNA/RDNA targets are artifact-only until exact-device proof | gfx1151 is RDNA 3.5 and gfx1201 is RDNA4, both Wave32 **WMMA** (gfx1201 adds `swmmac` 2:4 sparse and FP8/BF8 WMMA); neither is a CDNA MFMA proxy, and the generic `rocm` name inherits no proof. `tessera_rocm.mfma` is a CDNA (hardware-gated) contract |
 
 Architecture Decision #21 (CLAUDE.md): when a backend cannot lower an
 op, it must emit a **stable diagnostic** naming the op and target —
@@ -107,25 +149,38 @@ Schedule IR  (schedule dialect — mesh regions, pipeline stages)
 Tile IR      (tile.* ops — async copy, MMA, barriers; tessera_attn.* FA-4 ops)
      │  [AsyncCopyLoweringPass, NVWGMMALoweringPass, NVTMADescriptorPass]
      ▼
-Target IR    (tessera.cpu.*, tessera_nvidia.*, tessera_rocm.*, tessera_apple.*, tessera.tma.*, mbarrier ops)
+Target IR    (tessera.cpu.reference, tessera_x86.*, tessera_nvidia.*, tessera_rocm.*, tessera_apple.*)
      │  [NVFlashAttnKernelEmitter → LLVM NVPTX backend]
      ▼
 PTX / binary
 ```
 
-This document specifies four dialect layers that together constitute the Target IR:
+**Corrected 2027-01-01:** the diagram previously listed `tessera.tma.*` and
+"mbarrier ops" as Target IR. No `tessera.tma.*` op exists; TMA descriptors,
+TMA copies and mbarriers are registered **Tile** dialect ops
+(`tile.tma.descriptor`, `tile.tma.copy_async`, `tile.tma.store`,
+`tile.mbarrier.{init,arrive_expect_tx,wait,try_wait}` in `TileOps.td`), which
+`AsyncCopyLoweringPass` produces and `NVTMADescriptorPass` hoists. See §6.
+
+This document specifies the following layers that together constitute the
+Target IR and the levels directly above it:
 
 1. **Schedule dialect** — mesh and pipeline region structure (Schedule IR layer)
 2. **`tessera.attn` dialect** — FA-4 FlashAttention ops (Tile IR layer, Phase 3)
 3. **`tessera.queue` dialect** — DELETED 2026-08-10, Decisions #29/#31 (§4 records the disposition)
 4. **`tile.*` ops** — generic tile async copy and MMA primitives (Tile IR layer)
 5. **`tessera_nvidia` dialect** — hardware-free Hopper/Blackwell Target IR contracts
-6. **`tessera.cpu`, `tessera_rocm`, and `tessera_apple` contracts** — hardware-free CPU/x86, AMD, and Apple Target IR contracts, with execution determined by an exact target/runtime row
+6. **`tessera.cpu.reference`, `tessera_x86`, `tessera_rocm`, and `tessera_apple` contracts** — toolchain-free CPU reference, x86, AMD, and Apple Target IR contracts, with execution determined by an exact target/runtime row
 
 The active Python compiler has verifier-backed object models for Schedule IR,
 Tile IR, and CPU/NVIDIA/Apple/ROCm Target IR in `python/tessera/compiler/`.
-The x86 native AMX/AVX-512 C ABI path remains documented separately in
-`docs/architecture/tessera_target_ir_usage_guide.md`.
+The x86 C-ABI shim path is modelled in Target IR by `tessera_x86.abi_call`
+(so Decision #28's arbiter can tell compiler-generated work from delegated
+work) and is documented further in
+`docs/architecture/tessera_target_ir_usage_guide.md`. The portable `cpu` lane
+emits the single declared `tessera.cpu.reference` node (plus
+`tessera.cpu.profiler_probe` / `tessera.cpu.msa_block_sparse`), not one op name
+per source op.
 
 Apple packaged ML artifacts sit adjacent to Target IR rather than replacing it:
 `BackendKernelEntry(status="packaged")` points at a `.mtlpackage`, while
@@ -157,7 +212,7 @@ consumer.
 
 ### 1.1 NVIDIA Hopper And Blackwell Contracts
 
-The NVIDIA backend accepts Tile IR and emits `tessera_nvidia.*` Target IR contracts before lowering to LLVM/NVVM artifact calls. These contracts are intentionally hardware-free and are valid without CUDA hardware.
+The NVIDIA backend accepts Tile IR and emits `tessera_nvidia.*` Target IR contracts before lowering to LLVM/NVVM artifact calls. These contracts are toolchain-free and are valid without CUDA hardware. The table lists the contracts this section specifies; the dialect (`TesseraNVIDIADialect.td`) also declares `mma_fused`, `mma_attention`, `fpquant`, `nvfp4_block_scale_mma`, `mx_block_scale_mma`, `training_kernel`, `philox`, `cuda_math_kernel`, `control_{for,if,while,scan}`, `func`, `kernel_call`, `inline_ptx`, `row_region_kernel`, `program_invoke` and `profiler_probe`.
 
 | Contract op | Target | Meaning |
 | --- | --- | --- |
@@ -171,13 +226,20 @@ The NVIDIA backend accepts Tile IR and emits `tessera_nvidia.*` Target IR contra
 | `tessera_nvidia.tcgen05_mma` | Blackwell datacenter SM100 | TCGEN05 MMA contract with TMEM accumulation (datacenter sm_100a only — NOT consumer sm_120). |
 | `tessera_nvidia.tmem_alloc/load/store` | Blackwell datacenter SM100 | Tensor Memory allocation and movement contracts (datacenter sm_100a only — NOT consumer sm_120). |
 | `tessera_nvidia.cuda_kernel` | Optional runtime | CUDA/NVRTC runtime artifact marker. |
-| `tessera_nvidia.diagnostic` | Any NVIDIA target | Stable unsupported-feature diagnostic. |
 
-Named pipelines:
+**Corrected 2027-01-01:** this table previously listed a
+`tessera_nvidia.diagnostic` op. No such op is declared or emitted anywhere in
+the tree; NVIDIA lowering reports unsupported features as MLIR errors from the
+lowering passes (`emitError` in `lib/Conversion/NVIDIALowering.cpp`), which is
+the Decision #21 stable-diagnostic contract.
+
+Named pipelines (registered in
+`src/compiler/codegen/tessera_gpu_backend_NVIDIA/lib/Conversion/NVIDIALowering.cpp`):
 - `tessera-lower-to-nvidia`
 - `tessera-lower-to-hopper`
 - `tessera-lower-to-blackwell`
-- `tessera-lower-to-nvidia-sm120`
+- `tessera-lower-to-nvidia-sm90` / `-sm100` / `-sm120` (the per-arch names
+  `python/tessera/compiler/pipeline_registry.py` selects)
 
 ### 1.2 Backend-Neutral Value Target IR Contract
 
@@ -200,6 +262,12 @@ dialects use backend-specific mnemonics:
 | Apple GPU | `tessera_apple.gpu.kernel_call` | Metal / MPSGraph / package executor adapters |
 | NVIDIA | `tessera_nvidia.kernel_call` | CUDA/NVRTC/CUBIN executor adapter, not Apple runtime |
 | ROCm | `tessera_rocm.kernel_call` | HIP/ROCDL executor adapter, not Apple runtime |
+
+`tessera_apple.gpu.kernel_call` and `tessera_nvidia.kernel_call` are declared
+in their dialects' ODS. `tessera_rocm.kernel_call` is, as of 2027-01-01, only
+the mnemonic reserved by `python/tessera/compiler/value_target_contract.py`
+(with no executor id): it is not declared in `TesseraROCMOps.td`, so no ROCm
+value call can be parsed or executed yet.
 
 NVIDIA/ROCm may keep existing artifact ops (`wgmma`, `mfma`, async-copy,
 descriptor, diagnostic) while their value lane is being built. A value call is
@@ -332,7 +400,7 @@ schedule.yield %result : tensor<128x256xf32>
 ## 3. `tessera.attn` Dialect — FA-4 FlashAttention Ops
 
 **TableGen:** `src/compiler/tile_opt_fa4/include/tessera/Dialect/Attn/Attn.td` (v2.0)
-**Dialect name:** `tessera.attn`
+**Dialect name:** `tessera_attn` (ops are spelled `tessera_attn.*`; the section heading keeps the historical dotted name)
 **C++ namespace:** `::tessera::attn`
 **Phase:** 3
 
@@ -589,17 +657,34 @@ revival must use a parseable single-segment dialect name and ship a real
 producer plus a passing fixture (see
 `tests/unit/test_mlir_verifier_sprint.py::test_queue_mlir_dialect_stays_deleted`).
 
+**Corrected 2027-01-01:** the Python spine no longer carries the queue
+vocabulary either. Async ordering there is SSA token lineage, and the Python
+Tile IR verifier (`python/tessera/compiler/tile_ir.py`) rejects any
+`tessera.queue.*` op with `TILE_IR_LEGACY_QUEUE`. `tessera.queue.*` exists at
+no layer.
+
 ---
 
 ## 5. `tile.*` Ops — Generic Tile Primitives
 
-These ops are not bound to a single registered dialect in the current implementation — they are string-based `OperationState` ops created by `TileIRLoweringPass` using the `"tile.*"` op name convention. They are validated by convention rather than a verifier.
+**Corrected 2027-01-01:** this section previously said these ops were
+string-named `OperationState` ops "validated by convention rather than a
+verifier". They are now ops of the registered `tile` dialect
+(`src/compiler/ir/include/Tessera/Dialect/Tile/TileOps.td`: `Tile_AsyncCopyOp`,
+`Tile_WaitAsyncOp`, `Tile_MMAOp`), each with a C++ verifier in `TileOps.cpp`.
+Their ODS signature is deliberately open (`Variadic<AnyType>` in and out,
+`functional-type` assembly) so the value lane can stage tensors and the ROCm
+lane memrefs/buffers; the contract is carried by the verifier and by
+`!tile.async_token` SSA lineage rather than by operand types. The argument
+tables below describe the conventional operands, not ODS-declared ones. Some
+intermediate ops (`tile.cp_async.copy_row` / `commit_group` / `wait_all` from
+`AsyncCopyLoweringPass`) are still string-named.
 
 ---
 
 ### 5.1 `tile.async_copy`
 
-Initiates an asynchronous copy of a tile from global memory into shared/L1 memory. Does not block — `tile.wait_async` must be called before the result is used.
+Initiates an asynchronous copy of a tile from global memory into shared/L1 memory. Does not block — `tile.wait_async` must be called before the result is used. **Typed form (production):** the last result is a `!tile.async_token` that `tile.wait_async` / `tile.mma` consume, so the dependency lives in SSA. **Legacy form:** no token; the dependency is carried by `tile.barrier_id` / `tile.depends_on` (ROCm wave-LDS lane) or an integer `stage`. `tile_rows` / `tile_cols` / `tile.layout` are optional performance keys.
 
 **Arguments:**
 
@@ -613,29 +698,29 @@ Initiates an asynchronous copy of a tile from global memory into shared/L1 memor
 
 **MLIR text:**
 ```mlir
-%q_tile = tile.async_copy %Q {tile_rows = 64 : i64, tile_cols = 64 : i64}
-    : tensor<512x64xbf16> -> tensor<64x64xbf16>
+%q_tile, %tok = tile.async_copy %Q {tile_rows = 64 : i64, tile_cols = 64 : i64}
+    : (tensor<512x64xbf16>) -> (tensor<64x64xbf16>, !tile.async_token)
 ```
 
 ---
 
 ### 5.2 `tile.wait_async`
 
-Drains all in-flight `tile.async_copy` operations. All async copies issued before this op are guaranteed complete after it.
+Waits on outstanding `tile.async_copy` operations. Typed form: every `!tile.async_token` operand must derive from a `tile.async_copy` through SSA (including `scf.if`/`scf.for` results and CFG forwarding). Legacy form: no token operand; the wait retires copies matched by its grouping key, and a key-less wait retires everything outstanding.
 
-**Arguments:** None
+**Arguments:** zero or more `!tile.async_token` values (typed form)
 **Results:** None
 
 **MLIR text:**
 ```mlir
-tile.wait_async
+tile.wait_async %tok : (!tile.async_token) -> ()
 ```
 
 ---
 
 ### 5.3 `tile.mma`
 
-Performs a tile-granularity matrix multiply accumulate. Lowered to WGMMA PTX (`wgmma.mma_async.sync.aligned`) on SM_90+ or WMMA on earlier targets by `NVWGMMALoweringPass`.
+Performs a tile-granularity matrix multiply accumulate. On NVIDIA, `NVWGMMALoweringPass` lowers it to a `func.call` into a backend symbol (`tessera_nvidia_wgmma_mma_async_{bf16,f16}_m64n64k16` on SM_90+, `tessera_nvidia_wmma_mma_sync_bf16_m16n16k16` below). Other backends select their own MMA (ROCm RDNA: WMMA; sm_120: `mma.sync` through `tessera_nvidia.mma_sync`).
 
 **Arguments:**
 
@@ -649,14 +734,29 @@ Performs a tile-granularity matrix multiply accumulate. Lowered to WGMMA PTX (`w
 **MLIR text:**
 ```mlir
 %c_tile = tile.mma %a_tile, %b_tile
-    : tensor<64x64xbf16>, tensor<64x64xbf16> -> tensor<64x64xf32>
+    : (tensor<64x64xbf16>, tensor<64x64xbf16>) -> tensor<64x64xf32>
 ```
 
 ---
 
 ## 6. Target IR: NVIDIA-Specific Ops
 
-These ops are emitted by the NVIDIA-backend lowering passes (`AsyncCopyLoweringPass`, `NVWGMMALoweringPass`, `NVTMADescriptorPass`) and are specific to the NVIDIA PTX / NVGPU target. They do not have a formal TableGen ODS definition in the current implementation — they are emitted as NVGPU dialect ops or inline PTX using `nvvm.*` attributes.
+**Corrected 2027-01-01 — the table below is historical; none of its op names
+exists in the tree.** A grep of `src/`, `python/` and `tests/tessera-ir/` finds
+no `tessera.tma.*`, `tessera.cp_async.*`, `tessera.mbarrier.*` or
+`tessera.nvgpu.wmma.*` op (`tessera.nvgpu.wgmma.*` survives only in a stale
+header comment of `NVWGMMALoweringPass.cpp`). What the passes emit today:
+
+| Pass | Emits |
+|------|-------|
+| `AsyncCopyLoweringPass` (`src/compiler/tile_opt_fa4/lib/`) | SM_90+: registered Tile ops `tile.tma.descriptor` + `tile.tma.copy_async` with mbarrier completion (`tile.mbarrier.*`); SM < 90: string-named `tile.cp_async.copy_row` / `tile.cp_async.commit_group` / `tile.cp_async.wait_all` |
+| `NVTMADescriptorPass` (`src/compiler/codegen/tessera_gpu_backend_NVIDIA/`) | Hoists `tile.tma.descriptor` to the kernel preamble (Decision #9) and rewires `tile.tma.copy_async` / `tile.mbarrier.wait` to it |
+| `NVWGMMALoweringPass` | `func.call` into `tessera_nvidia_wgmma_mma_async_*` / `tessera_nvidia_wmma_mma_sync_*` backend symbols |
+
+The Target IR contracts for this hardware are the `tessera_nvidia.*` ops in
+§1.1 (`tma_async_copy`, `mbarrier`, `wgmma`, `wmma`, `mma_sync`, …).
+
+Historical table (pre-typed-Tile-dialect design; kept for provenance only):
 
 | Op | Description | Phase |
 |----|-------------|-------|
@@ -675,7 +775,15 @@ These ops are emitted by the NVIDIA-backend lowering passes (`AsyncCopyLoweringP
 
 ## 7. Complete Tile IR Example
 
-A minimal FA-4 attention kernel in Tile IR before NVIDIA-specific lowering:
+A minimal FA-4 attention kernel in Tile IR before NVIDIA-specific lowering.
+
+**Corrected 2027-01-01:** this example is illustrative pseudo-IR and does not
+parse. It still uses the deleted `tessera.queue.*` ops (§4) for the
+producer→consumer handoff; current IR threads that dependency through
+`!tile.async_token` / `!tile.pipeline_state` SSA chains
+(`LOWERING_PIPELINE_SPEC.md` §3.7), and `tile.async_copy` uses the
+`functional-type` form of §5.1. For parseable Tile IR read the lit fixtures
+under `tests/tessera-ir/`.
 
 ```mlir
 module @flash_attn_sm90 attributes {tessera.version = "1.0", tessera.target_sm = 90 : i32} {
@@ -753,15 +861,15 @@ runtime readiness label. Native execution is established only by an exact
 | `tessera_attn.lse_accumulate` | Phase 3 (v2.0) | implemented / dialect + Tile-IR lowering + lit-tested | Attention-composite intermediate; not a standalone native ABI claim. |
 | `tessera_attn.dropout_mask` | Phase 3 (v2.0) | implemented / dialect + lit-tested | Native use depends on the target attention/RNG envelope and its proof row. |
 | `tessera_attn.causal_mask` | Phase 3 (v2.0) | implemented / dialect + Tile-IR lowering + lit-tested | Usually folded into a selected attention kernel; no universal standalone dispatch claim. |
-| `tessera.queue.create/push/pop` | Phase 3 | implemented / verifier-backed / lit-tested | Compiler synchronization contracts; physical queue/barrier realization is target-specific. |
+| `tessera.queue.create/push/pop` | Phase 3 | **deleted 2026-08-10** (Decisions #29/#31); rejected by the Python verifier with `TILE_IR_LEGACY_QUEUE` | None — synchronization is `!tile.async_token` SSA lineage. *(Corrected 2027-01-01: this row previously read "implemented / verifier-backed / lit-tested".)* |
 | `tile.async_copy` | Phase 3 | implemented / verifier-backed / lit-tested | Lowers to a target-specific movement primitive (for example TMA, cp.async, or ROCm LDS flow) only within its legal target envelope. |
 | `tile.wait_async` | Phase 3 | implemented / verifier-backed / lit-tested | Synchronizes a target-specific async-copy contract; not itself a device-runtime proof. |
 | `tile.mma` | Phase 3 | implemented / verifier-backed / lit-tested | Selects target MMA lowering; native proof is specific to the selected architecture and dtype/layout envelope. |
-| `tessera.tma.*` | Phase 3 | lit-tested SM90 Target-IR contract | No native TMA proof is implied, and it does not describe the proven consumer-Blackwell sm120 `mma.sync` lane. |
-| `tessera.nvgpu.wgmma.*` | Phase 3 | lit-tested SM90 Target-IR contract | No native WGMMA proof is implied; Hopper execution requires matching-device evidence. |
-| `tessera.nvgpu.wmma.*` | Phase 3 | lit-tested target artifact | Native behavior is target-specific; it is not inherited from a sibling architecture. |
+| `tile.tma.*` / `tile.mbarrier.*` (formerly listed as `tessera.tma.*`) | Phase 3 | registered Tile ops, verifier-backed / lit-tested SM90 contract | No native TMA proof is implied, and it does not describe the proven consumer-Blackwell sm120 `mma.sync` lane. |
+| `tessera_nvidia.wgmma` (formerly listed as `tessera.nvgpu.wgmma.*`) | Phase 3 | lit-tested SM90 Target-IR contract | No native WGMMA proof is implied; Hopper execution requires matching-device evidence. |
+| `tessera_nvidia.wmma` (formerly listed as `tessera.nvgpu.wmma.*`) | Phase 3 | lit-tested target artifact | Native behavior is target-specific; it is not inherited from a sibling architecture. |
 | NCCL/RCCL native collectives | Phase 4 | lowering/adapters plus mock/local contracts | Production multi-rank execution remains separately validated; one-device routes do not prove distributed transport. |
-| ROCm Target IR / HIP runtime path | Phase 6+ | implemented / lit-tested | Supported generic-ROCm rows execute through HIP with exact gfx1151 RDNA 3.5 evidence; other CDNA/RDNA targets require their own proof. |
+| ROCm Target IR / HIP runtime path | Phase 6+ | implemented / lit-tested (the `check-tessera-rocm` suite runs locally only — CI does not run it) | Rows execute through HIP with exact `rocm_gfx1151` (RDNA 3.5) or `rocm_gfx1201` (RDNA4) evidence, each per row in the execution matrix; evidence never transfers between the two, and CDNA targets require their own proof. |
 | Apple CPU/GPU artifact and packaged-kernel paths | Phase 8 + Metal 4 + PK1–PK7 | implemented / lit-tested | Supported rows execute on capable Darwin hosts; unsupported envelopes retain explicit fallback behavior. |
 
 ## 9. Backend Status Appendix
@@ -770,7 +878,14 @@ Target IR status is reported separately from native runtime status:
 
 | Backend | Semantic compiler behavior | Target artifact generation | Mock/runtime fallback | Native hardware runtime |
 |---------|----------------------------|----------------------------|-----------------------|-------------------------|
-| CPU/x86 | `tessera.cpu.*` matmul, elementwise, attention, and state contracts | implemented / lit-testable | NumPy-backed CPU execution for supported ops | AMX/AVX-512 hardware-runtime path for supported kernels |
-| NVIDIA | CUDA/FA-4, queue, WGMMA/TMA, and consumer-Blackwell mma.sync contracts | implemented / lit-testable | explicit artifact/reference fallback outside the native envelope | supported `nvidia_sm120` rows execute through CUDA; SM90/SM100 specialized paths require their own proof |
-| ROCm | RDNA WMMA and CDNA MFMA/async-copy contracts | implemented / lit-testable | explicit artifact/reference fallback outside the native envelope | supported generic-ROCm rows execute through HIP with gfx1151 evidence; other architectures require their own proof |
+| CPU/x86 | `tessera.cpu.reference` portable lane (one node per source op, `source` attr required) and `tessera_x86.*` contracts | implemented / lit-testable | NumPy-backed CPU execution for supported ops | AVX-512 hardware-runtime path for supported kernels (AMX is retired — IR contract only; see Corrected banner below) |
+| NVIDIA | CUDA/FA-4, WGMMA/TMA, and consumer-Blackwell mma.sync contracts | implemented / lit-testable | explicit artifact/reference fallback outside the native envelope | supported `nvidia_sm120` rows execute through CUDA; SM90/SM100 specialized paths require their own proof |
+| ROCm | RDNA WMMA (incl. gfx1201 `swmmac`) and CDNA MFMA (hardware-gated)/async-copy contracts | implemented / lit-testable | explicit artifact/reference fallback outside the native envelope | rows execute through HIP with `rocm_gfx1151` or `rocm_gfx1201` evidence per row; other architectures require their own proof |
 | Apple | CPU/GPU target contracts, Metal 4 lanes, and packaged `.mtlpackage` ABI contracts | implemented / lit-testable | artifact inspection plus CPU fallback where applicable | hardware-runtime on capable Darwin hosts through Accelerate/BNNS, MPS/MPSGraph/custom MSL, Metal 4, and packaged-kernel validation |
+
+**Corrected 2027-01-01 (appendix):** the CPU/x86 row previously claimed an
+"AMX/AVX-512 hardware-runtime path" and the NVIDIA row listed "queue"
+contracts. AMX is not a Tessera target (CLAUDE.md Decisions #1/#19; ACE
+supersedes it) and no fleet host has it; the `tessera.queue` dialect was
+deleted 2026-08-10. Per-row native status lives in
+[`runtime_execution_matrix.md`](../audit/generated/runtime_execution_matrix.md).

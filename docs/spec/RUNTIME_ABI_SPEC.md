@@ -2,7 +2,7 @@
 status: Normative
 classification: Normative
 authority: Runtime C ABI
-last_updated: 2026-07-18
+last_updated: 2027-01-01
 ---
 
 # Tessera Runtime ABI Specification
@@ -22,6 +22,25 @@ last_updated: 2026-07-18
 > `tests/unit/test_runtime_abi_smoke.py` and
 > `tests/unit/test_sanitizer_smoke.py`.
 
+**Verification (2027-01-01).** Every header, struct, enum value, function
+signature, status code, backend file, CMake target, Python wrapper method,
+version pin and test path named in this document was re-read against
+`src/runtime/include/tessera/`, `src/runtime/src/` (incl.
+`src/runtime/CMakeLists.txt`), `python/tessera/runtime.py`,
+`python/tessera/_jit_boundary.py`, `tools/tessera-jit/tessera_jit.cpp`,
+`src/collectives/.../AdapterVersionPin.h` and the backend runtimes under
+`src/compiler/codegen/*/runtime/` at that date. Symbols the headers declare
+but this document had omitted (the artifact lifecycle, `tsrArtifact` /
+`tsrKernel`, `tsrGpuLaunchParams`, the native CPU probes, the host-only
+exception heap) are now listed, and behavior claims the code contradicts carry
+a dated **Corrected 2027-01-01** banner. What this document does **not** carry
+is per-device execution status: which ops, dtypes and shapes execute natively
+on which device is owned by the generated
+[`runtime_execution_matrix.md`](../audit/generated/runtime_execution_matrix.md)
+(Decision #26). Where the two disagree the matrix wins, and device evidence
+never transfers between architectures (gfx1151 and gfx1201 are separate proof
+lanes; sm_120 proof is the RTX 5070 only).
+
 ---
 
 ## Documentation refresh (2026-06-01)
@@ -33,12 +52,14 @@ Resolution:
 - **Replay manifests are Python-side developer contracts**, not C ABI
   surface. They are produced by `tessera.debug.save_replay_manifest`
   and consumed by `tessera.debug.replay_capture`. Their schema is in
-  `python/tessera/debug.py` (526 LOC); user-facing documentation is
+  `python/tessera/debug.py`; user-facing documentation is
   `docs/guides/Tessera_Debugging_Tools_Guide.md`. The C ABI is
   unaffected by replay manifest presence.
 - **Apple CPU + Apple GPU runtime symbols** are exported through the
-  same C ABI. The generated ABI dashboard
-  (`docs/audit/generated/runtime_abi.md`) is the drift-gated **count
+  same C ABI. The generated ABI surface
+  (`docs/audit/generated/runtime_abi.csv`, the drift-gated machine-readable
+  artifact, with `runtime_abi.md` as its human-readable summary; both
+  produced by `python/tessera/compiler/runtime_abi_audit.py`) is the **count
   authority** — consult it for the live `extern "C" tessera_*` symbol
   total, per-backend split, and Apple GPU kernel-family count rather than
   copying a number here (a copied count silently goes stale; per Decision
@@ -55,16 +76,28 @@ Resolution:
 - **Backend-kernel manifest** — `python/tessera/compiler/backend_manifest.py`
   synthesizes per-target × per-dtype kernel coverage from
   `capabilities.TARGET_CAPABILITIES` and is **observational metadata**
-  on the registry — not a runtime ABI requirement. Valid statuses today:
-  `fused` / `compileable` / `reference` / `artifact_only` / `planned` /
-  `hardware_verified` / `packaged`. Packaged entries require
+  on the registry — not a runtime ABI requirement. Valid statuses today
+  (`_VALID_STATUSES`): `fused` / `compileable` / `reference` /
+  `artifact_only` / `planned` / `device_verified_jit` /
+  `device_verified_abi` / `packaged`. (**Corrected 2027-01-01:** the earlier
+  `hardware_verified` status no longer exists; exact-device proof is split
+  into `device_verified_jit` — a compiler-generated binary launched and
+  numerically checked on the exact target — and `device_verified_abi` — a
+  shipped stable C-ABI symbol launched and checked the same way.) Packaged entries require
   `packaged_pipeline_path`; Apple packaged entries may also carry an
   `AppleKernelBindingSpec` built from `AppleTensorBindingSpec` rows for
   runtime reflection validation. Locked by backend-manifest and packaged
   ML tests under `tests/unit/`.
-- **Collective adapter version pin** — `src/collectives/include/.../AdapterVersionPin.h`
+- **Collective adapter version pin** —
+  `src/collectives/include/tessera/Dialect/Collective/Runtime/AdapterVersionPin.h`
   enforces NCCL ≥ 2.22 / RCCL ≥ 2.22 at C++ compile time via `#error`
-  directives. The 8-symbol surface (`ncclAllReduce`, `ReduceScatter`,
+  directives. The same header also carries the fleet toolchain pins
+  (CUDA 13.5 / PTX ISA 9.5; ROCm 10.2 / HIP 7.17), which must agree with
+  `python/tessera/compiler/gpu_target.py`, `python/tessera/compiler/rocm_target.py`
+  and `cmake/TesseraToolchainPins.cmake` (driver pin 621.47 lives in the
+  Python and CMake copies). `runtime_abi_audit.py` checks the Python and
+  CMake copies; `tests/unit/test_phase_ghi_lane2.py` checks Python ↔ CMake ↔
+  this header. The 8-symbol surface (`ncclAllReduce`, `ReduceScatter`,
   `AllGather`, `Send`, `Recv`, `CommInitRank`, `GetVersion`,
   `GetErrorString`) is probed by `scripts/probe_collective_libs.py`.
 - **See also (developer tooling, not ABI):**
@@ -117,8 +150,12 @@ All public headers live under `src/runtime/include/tessera/`:
 | `tsr_kernel.h` | Kernel callback signature (`tsrHostKernelFn`), `tsrKernelCtx` struct |
 | `tsr_shape.h` | Launch validation helper (`tsrValidateLaunch`), tile size heuristic (`tsrSuggestTile`) |
 | `tsr_version.h` | Version macros, `tsrGetVersion()`, profiling enable/timestamp |
+| `exception_heap.h` | Host-only bounded exception heap (`tsr_exception_heap_*`); **not** included by `tessera_runtime.h` |
 
-Include only `tessera_runtime.h` — it pulls in all others.
+Include `tessera_runtime.h` for the `tsr*` ABI — it pulls in the five `tsr_*.h`
+headers. (**Corrected 2027-01-01:** it does not pull in *all* headers;
+`exception_heap.h`, added with the native exception-carrying heaps, is a
+separate opt-in header — see §5.9.)
 
 ---
 
@@ -133,6 +170,8 @@ typedef struct tsrDevice_t* tsrDevice;   // logical device (CPU, CUDA, HIP)
 typedef struct tsrStream_t* tsrStream;   // async execution queue
 typedef struct tsrEvent_t*  tsrEvent;    // synchronization point / timestamp
 typedef struct tsrBuffer_t* tsrBuffer;   // device-resident memory buffer
+typedef struct tsrArtifact_t* tsrArtifact; // compiled artifact (§5.6.2)
+typedef struct tsrKernel_t*   tsrKernel;   // kernel handle from an artifact
 ```
 
 ### 3.2 Device Kind Enum
@@ -188,6 +227,27 @@ typedef enum {
   TSR_MEMCPY_HOST_TO_HOST
 } TsrMemcpyKind;
 ```
+
+### 3.7 Artifact and GPU-launch structs
+
+```c
+typedef struct {
+  const char* target;        // e.g. "cpu", "apple_gpu", "rocm"
+  const char* options_json;
+} tsrCompileOptions;
+
+// G7 GPU launch params: ordered buffer pointers + scalar dims whose order is
+// the kernel's own ABI (a GEMM is buffers={A,B,C}, dims={M,N,K}).
+typedef struct {
+  void**         buffers;
+  size_t         num_buffers;
+  const int64_t* dims;
+  size_t         num_dims;
+} tsrGpuLaunchParams;
+```
+
+`TsrProfileEventKind` and `tsrProfileEventFn` (§5.7) are also declared in
+`tsr_types.h`.
 
 ---
 
@@ -252,8 +312,13 @@ TsrStatus tsrGetDeviceProps(tsrDevice dev, tsrDeviceProps* props);
 - `index` is zero-based. Index 0 is always the CPU backend.
   CUDA/HIP devices follow if those backends are compiled in.
 - `tsrGetDeviceProps` fills a `tsrDeviceProps` struct; useful for choosing tile sizes.
-- The CPU backend always returns `TSR_STATUS_SUCCESS`; CUDA/HIP may return
-  `TSR_STATUS_UNIMPLEMENTED` when not linked.
+- The CPU backend always returns `TSR_STATUS_SUCCESS`.
+- **Corrected 2027-01-01:** a CUDA or HIP backend that is not compiled in, or
+  whose `cudaGetDeviceCount` / `hipGetDeviceCount` reports no device, is simply
+  **not enumerated** (`CreateCudaBackend()` / `CreateHipBackend()` return
+  `nullptr`); it does not appear as a device that returns
+  `TSR_STATUS_UNIMPLEMENTED`. Each compiled-in accelerator backend contributes
+  at most one device, so `tsrGetDeviceCount` is 1–3.
 
 ### 5.3 Streams
 
@@ -285,7 +350,11 @@ TsrStatus tsrEventGetTimestamp(tsrEvent e, uint64_t* ns_out);
 - `tsrWaitEvent` blocks a stream at the event (inter-stream dependency).
 - `tsrEventSynchronize` blocks the calling host thread until the event has fired.
 - `tsrEventGetTimestamp` returns nanoseconds since process start (steady clock).
-  Returns `TSR_STATUS_NOT_FOUND` if the event has not yet been recorded.
+  **Corrected 2027-01-01:** it does not return `TSR_STATUS_NOT_FOUND` for an
+  unrecorded event — it returns `TSR_STATUS_SUCCESS` and writes `0` (the
+  event's initial `timestamp_ns`); only a NULL event or output pointer fails
+  (`TSR_STATUS_INVALID_ARGUMENT`). Callers must track whether they recorded
+  the event.
 
 Events are the primary mechanism for measuring kernel latency:
 
@@ -355,6 +424,12 @@ tsrStreamSynchronize(s);
 tsrDestroyStream(s);
 ```
 
+Host tile kernels execute on the **CPU device only**. **Corrected
+2027-01-01:** the CUDA and HIP backends' host-kernel launch returns
+`TSR_STATUS_UNIMPLEMENTED` (their stream model has no per-thread-coordinate
+host callback), so route `tsrLaunchHostTileKernel` to device 0; device code
+goes through the G7 bridge below.
+
 #### 5.6.1 GPU launch bridge (G7)
 
 For artifact kernels backed by device code (not host fn-pointers), the
@@ -381,7 +456,17 @@ TsrStatus tsrRegisterGpuLauncher(tsrGpuLauncherFn fn, void* user);
 
 Proven end-to-end on Metal: a C-ABI GEMM launch routed through the Apple
 runtime equals `A@B`; unregistered kernels report `TSR_UNIMPLEMENTED`.
-NVIDIA/ROCm plug into the same hook once real hardware exists — Apple is
+A launcher may also return `TSR_STATUS_NOT_FOUND` for a `(target,
+kernel_name)` it does not handle; the runtime surfaces that status.
+
+**Corrected 2027-01-01:** "NVIDIA/ROCm plug into the same hook once real hardware
+exists" is history. The NVIDIA PTX launcher
+(`src/compiler/codegen/tessera_gpu_backend_NVIDIA/runtime/cuda/tessera_nvidia_ptx_launch.cpp`)
+registers itself through `tessera_nvidia_register_ptx_launcher()` →
+`tsrRegisterGpuLauncher`, and a hipcc-built ROCm harness registers a HIP
+launcher through the same hook (`tests/unit/test_runtime_abi_rocm_launch_bridge.py`).
+Which kernels actually execute on which device is not restated here — read
+`docs/audit/generated/runtime_execution_matrix.md`. Apple is
 not a `tsrDeviceKind` enum value (the enum is `CPU`/`CUDA`/`HIP` only);
 Apple GPU execution flows through the registered launcher plus the Python
 runtime dispatch lane, by design. See `tessera_runtime.h` and
@@ -412,9 +497,60 @@ the callback.
 
 Runtime API events cover C ABI calls. Device activity events cover portable work
 spans such as `tsrMemcpy`, `tsrMemset`, `tsrLaunchHostTileKernel`,
-`tsrLaunchHostTileKernelSync`, and `tsrNativeGemmF32`. Payloads include
+`tsrLaunchHostTileKernelSync`, `tsrLaunchKernel`, and `tsrNativeGemmF32`. Payloads include
 `status`, `duration_us`, and call-specific fields such as `bytes`,
 `memcpy_kind`, `target`, `kernel`, `grid`, `tile`, or `device_kind`.
+
+### 5.8 Artifact lifecycle (G5/G6)
+
+```c
+TsrStatus tsrRegisterHostKernel(const char* name, tsrHostKernelFn fn);
+TsrStatus tsrCompileArtifact(const char* module_ir,
+                             const tsrCompileOptions* options,
+                             tsrArtifact* out);
+TsrStatus tsrLoadArtifact(const void* bytes, size_t bytes_len, tsrArtifact* out);
+TsrStatus tsrDestroyArtifact(tsrArtifact artifact);
+TsrStatus tsrGetKernel(tsrArtifact artifact, const char* name, tsrKernel* out);
+TsrStatus tsrDestroyKernel(tsrKernel kernel);
+TsrStatus tsrGetArtifactBytes(tsrArtifact artifact, const void** out_bytes, size_t* out_len);
+TsrStatus tsrGetArtifactTarget(tsrArtifact artifact, const char** out);
+TsrStatus tsrLaunchKernel(tsrStream s, tsrKernel kernel, void** args, size_t nargs);
+```
+
+- `tsrCompileArtifact` interprets `module_ir` as a comma-separated list of
+  kernel names previously registered with `tsrRegisterHostKernel`; an
+  unregistered name returns `TSR_STATUS_UNIMPLEMENTED`. It is **not** a code
+  generator (§12.7).
+- `tsrRegisterHostKernel` is idempotent for the same `(name, fn)`; a
+  conflicting re-registration returns `TSR_STATUS_INVALID_ARGUMENT`.
+- `tsrLaunchKernel` on a CPU host kernel takes `args[0] = const
+  tsrLaunchParams*` and optional `args[1] = void* user_payload`; on a GPU
+  artifact kernel it takes `args[0] = const tsrGpuLaunchParams*` (§5.6.1).
+- Kernel handles are caller-owned (`tsrDestroyKernel`, NULL-safe); the
+  artifact is their backing store. Bytes and target strings returned by the
+  `tsrGetArtifact*` accessors are owned by the artifact and valid until
+  `tsrDestroyArtifact`.
+
+### 5.9 Native CPU probes and host exception heap
+
+```c
+// Row-major A[M,K], B[K,N], C[M,N]; UNIMPLEMENTED on a backend without it.
+TsrStatus tsrNativeGemmF32(tsrDevice dev, const float* a, const float* b, float* c,
+                           int32_t m, int32_t n, int32_t k);
+TsrStatus tsrGetWorkerThreadCount(tsrDevice dev, uint32_t* out);
+```
+
+`tsrNativeGemmF32` is implemented by the CPU backend only; other backends
+return `TSR_STATUS_UNIMPLEMENTED`.
+
+`exception_heap.h` declares a separate, host-only bounded heap
+(`tsr_exception_heap_{create,destroy,alloc,edges,root,collect,read}`) used by
+the native exception-carrying heap producers
+(`python/tessera/compiler/native_exception_producer.py`). It is **not** part of
+the `TsrStatus` surface: its functions return `int` codes (0 success, 1
+invalid argument / stale handle, 2 exhausted, 3 allocation failure). Handle 0
+is null, recycled slots get a new generation, and `read` copies the payload
+into caller memory.
 
 ---
 
@@ -557,8 +693,10 @@ void tsrGetVersion(int* major, int* minor, int* patch);
 // Profiling
 void     tsrEnableProfiling(int enable);     // 1 = on, 0 = off
 uint64_t tsrTimestampNowNs(void);            // nanoseconds since process start (steady clock)
-TsrStatus tsrSetProfileEventCallback(tsrProfileEventFn fn, void* user);
 ```
+
+`tsrSetProfileEventCallback` (§5.7) is declared in `tessera_runtime.h`, not in
+`tsr_version.h`.
 
 **ABI stability guarantee:** Functions with `TESSERA_VERSION_MAJOR == 0` may change in
 minor releases. Once MAJOR reaches 1, any function present at 1.0.0 is stable for all 1.x
@@ -569,8 +707,17 @@ releases.
 ## 9. Backend Architecture
 
 The public C ABI is designed around a `Backend` abstract class
-(`src/runtime/src/backend/base_backend.h`). Each production backend is expected to be an
-independent shared library:
+(`src/runtime/src/backend/base_backend.h`).
+
+**Corrected 2027-01-01:** the backends are **not** independent shared
+libraries. `src/runtime/CMakeLists.txt` builds one `tessera_runtime` library
+(static unless `BUILD_SHARED_LIBS`) from `tessera_runtime.cpp`,
+`exception_heap.cpp`, `scheduler/tile_scheduler.cpp` and all three backend
+files; `cuda_backend.cpp` / `hip_backend.cpp` compile to `nullptr` factories
+unless `TESSERA_ENABLE_CUDA` / `TESSERA_ENABLE_HIP` is defined. Backend
+runtimes for the compiled lanes (Apple, NVIDIA PTX launcher, ROCm, x86) live
+under `src/compiler/codegen/*/runtime/` and reach this ABI through the G7
+launcher hook or their own `extern "C"` symbols (`runtime_abi.csv`).
 
 | Backend | Active file | Status |
 |---------|-------------|--------|
@@ -578,10 +725,14 @@ independent shared library:
 | CUDA | `src/runtime/src/backend/cuda_backend.cpp` | hardware-runtime when built with `TESSERA_ENABLE_CUDA` and a CUDA device is present; otherwise unavailable |
 | HIP (AMD) | `src/runtime/src/backend/hip_backend.cpp` | hardware-runtime when built with `TESSERA_ENABLE_HIP` and a HIP device is present; otherwise unavailable |
 
-The `Backend` interface mirrors the C ABI 1:1 (every `tsr*` function calls the corresponding
-`Backend` virtual method). Selecting a backend at runtime:
+The `Backend` interface backs the device-level calls (memory, streams,
+events, host-kernel launch, native GEMM, worker count); artifact, launcher and
+profiling calls are implemented in `tessera_runtime.cpp` itself. Device order:
 
-1. `tsrInit` scans for available backends in priority order: CUDA > HIP > CPU.
+1. **Corrected 2027-01-01** (was "priority order: CUDA > HIP > CPU"): `tsrInit`
+   always creates the CPU device first, then appends one CUDA device and then
+   one HIP device if each is compiled in and reports a device. There is no
+   priority selection; the caller picks an index.
 2. `tsrGetDevice(0, ...)` always returns the CPU backend; higher indices are accelerators.
 3. Python distributed tests use `MockRankGroup` for multi-rank behavior. That
    mock does not demonstrate NCCL/RCCL/MPI runtime conformance.
@@ -617,6 +768,19 @@ The Python wrapper maps `TsrStatus` return codes to `TesseraRuntimeError` except
 does **not** add a garbage-collected handle layer — callers must explicitly destroy objects in
 reverse creation order.
 
+The library is located through `TESSERA_RUNTIME_LIB` or standard search paths
+for `libtessera_runtime.{so,dylib}`; with none found (or `mock=True`) the class
+runs its pure-Python mock. `TesseraRuntime` wraps lifecycle, device
+enumeration/props, memory, streams, events/timestamps, version,
+`tsrNativeGemmF32` and `tsrGetWorkerThreadCount`. It does **not** wrap host
+tile launch, the launch-validation helpers, the artifact lifecycle, the
+profiling callback or the G7 launcher hook; those are exercised from C
+harnesses and `ctypes` in `tests/unit/test_runtime_artifact_abi*.py`,
+`test_runtime_profiler_trace.py` and the launch-bridge tests. The typed
+native-image launch path (`tessera.runtime.launch()` +
+`register_native_launcher`) is a separate Python surface specified in
+[`NATIVE_ARTIFACT_SPEC.md`](NATIVE_ARTIFACT_SPEC.md).
+
 ---
 
 ## 11. Phase Coverage
@@ -630,10 +794,18 @@ reverse creation order.
 | `tsrMalloc` / `tsrFree` | implemented | implemented / mock-runtime | hardware-runtime when built and device-present | implemented / mock-runtime |
 | `tsrMemcpy` | implemented | implemented / mock-runtime | hardware-runtime when built and device-present | implemented / mock-runtime |
 | `tsrMap` / `tsrUnmap` | implemented | implemented / mock-runtime | hardware-runtime when built and device-present | implemented / mock-runtime |
-| `tsrLaunchHostTileKernel` | implemented | implemented / mock-runtime | hardware-runtime when built and device-present | implemented / mock-runtime |
-| Artifact compile/load/get-kernel/launch | implemented | scaffolded / implemented subset | scaffolded | scaffolded / implemented subset |
-| Launch validation helpers | implemented | implemented / mock-runtime | n/a | implemented / mock-runtime |
+| `tsrLaunchHostTileKernel` | implemented | implemented / mock-runtime | unimplemented (returns `TSR_STATUS_UNIMPLEMENTED`; §5.6) | not wrapped (C harness tests) |
+| Artifact compile/load/get-kernel/launch | implemented | implemented for registered host kernels (§5.8) | GPU artifact kernels via the registered G7 launcher (§5.6.1) | not wrapped (C harness tests) |
+| Launch validation helpers | implemented | implemented / mock-runtime | n/a | not wrapped |
+| `tsrNativeGemmF32` / worker count | implemented | implemented | unimplemented / 0 | implemented / mock-runtime |
 | Profiling timestamps | implemented | implemented / mock-runtime | hardware-runtime when built and device-present | implemented / mock-runtime |
+
+**Corrected 2027-01-01:** the host-tile-launch, artifact and validation rows
+previously claimed CUDA/HIP hardware-runtime and a Python wrapper; neither
+exists in the code (§5.6, §10). The "hardware-runtime when built and
+device-present" cells mean the CUDA/HIP backend implements the call; they are
+not a per-device execution claim — that is
+`docs/audit/generated/runtime_execution_matrix.md`.
 
 **Note:** `python/tessera/testing/mock_collective.py` (`MockRankGroup`) remains
 the current multi-rank test mechanism. It does not go through the C ABI; it uses
@@ -657,6 +829,20 @@ of the stable C ABI unless a future runtime replay API promotes them.
 > numerical match vs numpy **and** an unfakeable JIT invocation-counter advance, so
 > a silent numpy fallback fails the suite. Scope today is the Phase-0 total-op class
 > (§12.6); broader coverage is Phase 1. Design ref: `PRODUCTION_COMPILER_PLAN.md` D3.
+>
+> **Corrected 2027-01-01:** Phase 1 has landed (`PRODUCTION_COMPILER_PLAN.md`
+> Phase 1 op coverage). `tools/tessera-jit/tessera_jit.cpp` is no longer one
+> hardcoded `tessera_jit_add` dispatcher; it exports a generic C surface —
+> `tessera_jit_compile(mlir_text) -> handle`,
+> `tessera_jit_invoke(handle, name, void** packed_args, int nargs) -> int`
+> (0 success / 1 failure), `tessera_jit_destroy`, `tessera_jit_signature`,
+> `tessera_jit_last_error`, `tessera_jit_invocation_count`,
+> `tessera_jit_compile_count`, plus build-capability probes
+> (`tessera_jit_has_ebm`, `tessera_jit_has_clifford`, `tessera_jit_target_info`,
+> `tessera_jit_register_tile`). `_mlir_ciface_<name>` wrappers are emitted on
+> every function (the `llvm.emit_c_interface` attribute), and the Python
+> boundary is `python/tessera/_jit_boundary.py`. The per-function contract in
+> §12.1–§12.6 below is unchanged.
 
 ### 12.0 Why this is a separate ABI
 
@@ -750,12 +936,15 @@ unconstrained — this rule governs only the boundary.
 Element types are the canonical Tessera dtypes (`python/tessera/dtype.py`). The
 boundary maps them to fixed byte representations:
 
-| Tessera dtype | Boundary representation | Phase 0 |
+| Tessera dtype | Boundary representation | Python `invoke` boundary (2027-01-01) |
 |---|---|---|
-| `fp32` / `fp16` | IEEE-754 binary32 / binary16 | f32 yes; f16 P1 |
-| `bf16` | **raw 16-bit** (`uint16` storage; no native host type) | P1 |
-| `int8/16/32/64`, `bool` | native two's-complement / 1-byte bool | i32/i64 yes |
+| `fp32` / `fp64` / `fp16` | IEEE-754 binary32 / binary64 / binary16 (f16 passed as raw 16-bit `c_uint16`) | yes (`_DTYPE_TABLE`) |
+| `bf16` | **raw 16-bit** (`uint16` storage; no native host type) | yes when `ml_dtypes` is installed |
+| `int8/16/32/64`, `bool` | native two's-complement / 1-byte bool | i64 and i8 only, as AD residual buffers (`_RESIDUAL_DTYPE_TABLE`) |
 | fp8 / fp6 / fp4 / nvfp4 | packed per `dtype.py`; boundary-opaque | later |
+
+(**Corrected 2027-01-01:** the former "Phase 0" column listed f16/bf16 as
+Phase 1 and i32 as supported; the measured boundary table is the column above.)
 
 **bf16 ABI rule (ratified):** the Python lane uses `ml_dtypes.bfloat16`; the
 MLIR/runtime boundary uses **raw 16-bit** storage; mismatched producers/consumers
@@ -799,6 +988,14 @@ sole success/failure indicator). The exact form is chosen by the phase that firs
 needs it and recorded here. The signature section above (§12.1) is written so this
 addition is additive, not a breaking re-shape of the total-op case.
 
+As of 2027-01-01 no compiled function carries an in-function status channel.
+Failure is reported one level up: `tessera_jit_invoke` returns nonzero with
+detail in `tessera_jit_last_error()` when the handle, symbol or descriptor
+signature is invalid (Python-side validation in `_jit_boundary.invoke` plus a
+C-side backstop; `tests/unit/test_jit_invoke_signature_guard.py`). That outer
+channel does not relax this section: an op that can fail *inside* the compiled
+function still needs the reserved mechanism above.
+
 ### 12.7 Relationship to `tsrCompileArtifact`
 
 `tsrCompileArtifact` (§5, `tessera_runtime.h`) currently interprets `module_ir` as
@@ -820,6 +1017,9 @@ standalone dylib loaded via `ctypes`.
   whether `tessera_jit` (a) becomes the real-codegen behavior behind
   `tsrCompileArtifact`, (b) is exposed as a sibling TSR API, or (c) remains a
   separate CPU-JIT subsystem. Phase 0 deliberately does not pre-judge this.
+  Still open on 2027-01-01: `PRODUCTION_COMPILER_PLAN.md` lists the
+  `tessera_jit` ↔ `tsrCompileArtifact` reconciliation as deferred Phase-1
+  polish, and `tsrCompileArtifact` is still the host-kernel-name bundler (§5.8).
 
 ---
 
@@ -833,6 +1033,11 @@ standalone dylib loaded via `ctypes`.
 | Kernel callback + KernelCtx | `src/runtime/include/tessera/tsr_kernel.h` |
 | Launch validation | `src/runtime/include/tessera/tsr_shape.h` |
 | Version macros | `src/runtime/include/tessera/tsr_version.h` |
+| Host exception heap | `src/runtime/include/tessera/exception_heap.h`, `src/runtime/src/exception_heap.cpp` |
+| Runtime library build | `src/runtime/CMakeLists.txt` |
+| Compiled-Function ABI (§12) C surface / Python boundary | `tools/tessera-jit/tessera_jit.cpp`, `python/tessera/_jit_boundary.py` |
+| Exported-symbol inventory (drift-gated) | `docs/audit/generated/runtime_abi.csv` (+ `runtime_abi.md`) |
+| Per-device execution status | `docs/audit/generated/runtime_execution_matrix.md` |
 | Backend abstract class | `src/runtime/src/backend/base_backend.h` |
 | Runtime implementation notes | `CLAUDE.md` architecture-decision log |
 | Compiled-Function ABI design + phasing (§12) | `docs/spec/PRODUCTION_COMPILER_PLAN.md` |

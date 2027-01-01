@@ -2,7 +2,7 @@
 status: Normative
 classification: Normative
 authority: Tensor layout and explicit data movement guidance; defers memory ordering to docs/spec/MEMORY_MODEL_SPEC.md
-last_updated: 2026-07-14
+last_updated: 2027-01-01
 ---
 
 # Tessera Tensor Layout And Data Movement Guide
@@ -10,6 +10,20 @@ last_updated: 2026-07-14
 Tessera treats tensor layout and data movement as first-class compiler objects.
 Layouts are part of tensor types and operator contracts. Movement is an explicit
 effect that Schedule IR owns before Tile IR lowers it to backend instructions.
+
+**Verification (2027-01-01).** Every layout name, dtype name, op name, op syntax,
+target-profile property and diagnostic code in this guide was re-read against
+`python/tessera/dtype.py`, `python/tessera/compiler/gpu_target.py`,
+`src/transforms/lib/LayoutLegalityPass.cpp`,
+`src/compiler/programming_model/ir/schedule/ScheduleMeshPipelineOps.td`,
+`src/compiler/ir/include/Tessera/Dialect/Tile/TileOps.td` and the lit fixture
+`tests/tessera-ir/phase2/tile_async_hardware_ops.mlir` at that date (host: Mac
+M1 Max). Statements the code no longer matched carry a dated **Corrected
+2027-01-01** banner. This guide carries no per-device execution claims: which
+ops, dtypes and layouts execute natively on which device is owned by the
+generated [`runtime_execution_matrix.md`](../audit/generated/runtime_execution_matrix.md)
+(Decision #26). Canonical dtype names and the storage-vs-accumulator split are
+normative in [`tessera_tensor_attributes.md`](../reference/tessera_tensor_attributes.md).
 
 ## 1. Layout Model
 
@@ -38,7 +52,24 @@ Canonical layouts:
 | `swizzled(kind)` | Shared-memory bank-conflict avoidance. |
 
 Operators must either accept the input layout or request an explicit
-`layout_cast`. Hidden layout changes are not allowed in normative examples.
+layout conversion. Hidden layout changes are not allowed in normative examples.
+
+**Corrected 2027-01-01 — what the compiler enforces today.** The table above is
+the layout *vocabulary*, spread across levels; it is not one enumerated set.
+The Graph IR `tessera.layout` string attribute is checked by
+`--tessera-layout-legality` (`src/transforms/lib/LayoutLegalityPass.cpp`)
+against the accept-set `{row_major, col_major, nhwc, nchw, bhsd, tile, bsr,
+packed}` (`LAYOUT_LEGALITY_UNKNOWN_LAYOUT`); `nld` / `blh`, `fragment(...)`,
+`paged(...)` and `swizzled(...)` are not names in that set. Fragments are the
+`!tile.fragment<m, n, k, elem, acc, role, layout, family>` Tile IR type, swizzles
+are part of the structured Tile IR layout (`#tile.layout`, the C1 `TileLayout`
+algebra), and paged KV state is carried by `KVCacheHandle` (`page_size`) and the
+`schedule.paged_kv_read` / `schedule.paged_kv_write` contracts. **No
+`layout_cast` op is registered at any level**: the explicit Graph IR layout
+conversion is `tessera.cast` carrying a `tessera.layout` attribute, and a
+`tessera.matmul` / `tessera.batched_gemm` operand whose producer layout is not
+`row_major`/`col_major` fails with `LAYOUT_LEGALITY_PRODUCER_CONSUMER_MISMATCH`.
+`layout_cast` below names the conversion concept, not an op spelling.
 
 ## 2. Dtype And Layout Interaction
 
@@ -53,44 +84,88 @@ elements map to storage lanes.
 | `int8`, `int4` | Quantized storage with per-tensor/per-channel scale policy. |
 | `bf16`, `fp16` | Common Tensor Core storage; usually FP32 accumulation. |
 
+All names above are in the canonical dtype set (`tessera.dtype.canonical_dtypes()`).
+The accumulator is never part of the dtype: it lives in `numeric_policy`
+(`storage=bf16, accum=fp32`), and TF32 is `math_mode="tf32"` on `fp32`, not a
+storage dtype (Decision #15a). Block-scaled MX formats (`mxfp4`, `mxfp6`,
+`mxfp8`) are planned/gated dtypes, not first-class ones. A low-precision scale
+*operand* must carry a `scale_layout` attribute on `tessera.grouped_gemm` /
+`tessera.moe_swiglu_block` (`LAYOUT_LEGALITY_SCALE_WITHOUT_LAYOUT`).
+
 SM_120 target note: `GPUTargetProfile(isa=ISA.SM_120)` targets RTX 50-series
-consumer Blackwell (GB20x, compute capability 12.0) — a real, hardware-verified
-target (RTX 5070 Ti). It exposes Tensor Core dtype support for `nvfp4`,
-`fp4_e2m1`, FP8, FP6, INT8, FP16, BF16, TF32, and FP64.
+consumer Blackwell (GB20x, compute capability 12.0). Its profile reports Tensor
+Core dtype support (`supports_tensor_core_dtype`) for `nvfp4`, `fp4_e2m1`, FP8,
+FP6, INT8, INT4, FP16, BF16, TF32 and FP64, reports `supports_mbarrier`, and
+does **not** report `supports_wgmma`. That is profile metadata, not an
+execution claim.
+
+**Corrected 2027-01-01:** the earlier note called SM_120 "a real,
+hardware-verified target (RTX 5070 Ti)". The fleet's sm_120 device is the RTX
+5070 (the RTX 5070 Ti box has been dormant since 2026-08-25), and which ops and
+dtypes actually execute there is recorded per row in
+`docs/audit/generated/runtime_execution_matrix.md`, not asserted here. The dtype
+list also omitted INT4, which the profile reports.
 
 ## 3. Movement Effects
 
-Movement is represented in Schedule IR before Tile IR:
+Movement is represented in Schedule IR before Tile IR. The Schedule IR form of
+a prefetch names the destination space and the overlap policy:
 
-```python
-with prefetch(cache, into="shared", overlap="compute"):
-    y = tessera.ops.flash_attn(q, k, v, cache=cache)
+```mlir
+%staged = schedule.prefetch %cache {into = "shared", overlap = "compute"}
+    : tensor<...> -> tensor<...>
 ```
+
+**Corrected 2027-01-01:** the earlier example was a Python
+`with prefetch(cache, into="shared", overlap="compute"):` block. No such Python
+API exists (there is no `tessera.prefetch` or `tessera.ops.prefetch`); movement
+is produced by the Schedule IR planners (`compiler/schedule_ir.py`), not written
+by the user.
 
 Canonical movement operations:
 
 | Operation | Effect | Meaning |
 |-----------|--------|---------|
-| `schedule.prefetch` | `movement` | Request data placement before compute. |
-| `schedule.layout_cast` | `movement` when materialized | Convert layout for producer/consumer compatibility. |
-| `schedule.pipeline` | `movement` + schedule metadata | Overlap copies and compute. |
-| `tile.async_copy` | `movement` | Backend-independent async copy. |
-| `tile.mbarrier.*` | synchronization | Hopper+ transaction tracking for async movement. |
+| `schedule.prefetch` | `movement` | Request data placement (`into`, `overlap`, optional `stage` / `vector`) before compute. |
+| `schedule.async_copy` / `schedule.await_movement` | `movement` | Schedule-level async movement and its wait at the true use site. |
+| `schedule.pipeline.region` | `movement` + schedule metadata | Overlap copies and compute. |
+| `tessera.cast` with `tessera.layout` | `movement` when materialized | Convert layout for producer/consumer compatibility (see §1 banner). |
+| `tile.async_copy` | `movement` | Backend-independent async copy; typed form returns a `!tile.async_token`. |
+| `tile.tma.copy_async` | `movement` | Descriptor-driven async copy bound to an mbarrier slot. |
+| `tile.mbarrier.*` | synchronization | Transaction tracking for async movement on `supports_mbarrier` targets. |
 | `tile.wait_async` | synchronization | Completion edge before consumer reads. |
+
+(Corrected 2027-01-01: `schedule.layout_cast` and `schedule.pipeline` are not
+registered ops; the registered names are in `ScheduleMeshPipelineOps.td`.)
 
 ## 4. Hopper+ Mbarrier Movement Pattern
 
-For NVIDIA Hopper and later, Tensor Memory Accelerator movement should use
-mbarrier transaction tracking when the copy completion is consumed by another
-warp role or phase.
+For NVIDIA targets whose profile reports `supports_mbarrier` (the Hopper+
+transaction-count form; sm_90, sm_100 and sm_120 all report it), Tensor Memory
+Accelerator movement should use mbarrier transaction tracking when the copy
+completion is consumed by another warp role or phase. Gate on the feature flag,
+never on an ISA ordering (Decision #1).
 
 ```mlir
-%bar = tile.mbarrier.alloc {count = 1, scope = "block"}
-tile.async_copy %global, %shared {stage = 0, vector = 16}
-%tok = tile.mbarrier.arrive_expect_tx %bar
-  {bytes = 16384, semantics = "release", scope = "block"}
-%ready = tile.mbarrier.try_wait %bar, %tok
+%bar = tile.mbarrier.init {slots = 1 : i64, phase_bits = 2 : i64} : !tile.mbarrier
+%copy = tile.tma.copy_async %desc, %bar {
+  operandSegmentSizes = array<i32: 1, 1, 0>,
+  mbarrier_slot = 0 : i64, expect_tx = 8192 : i64
+} : (!tile.tma_descriptor, !tile.mbarrier) -> !tile.async_token
+%tok = tile.mbarrier.arrive_expect_tx %bar {slot = 0 : i64, bytes = 8192 : i64}
+  : !tile.mbarrier -> !tile.mbarrier_token
+%ready = tile.mbarrier.try_wait %bar, %tok {slot = 0 : i64}
+  : !tile.mbarrier, !tile.mbarrier_token
 ```
+
+(Adapted from `tests/tessera-ir/phase2/tile_async_hardware_ops.mlir`.
+**Corrected 2027-01-01:** the earlier example used a `tile.mbarrier.alloc` op
+and `count` / `scope` / `semantics` attributes that the Tile dialect does not
+declare. The barrier is created by `tile.mbarrier.init` — optionally `with` its
+`!tile.role` operands — and carries `slots` / `phase_bits`; arrive and wait name
+a `slot`. `tile.mbarrier.wait` must gate on either the arrive token or an
+`!tile.async_token`, and the verifier fails closed on a wait that gates on
+nothing.)
 
 Rules:
 
@@ -121,6 +196,11 @@ KV cache state uses `paged` or `rolling_window` layouts:
 ```text
 Cache["B","H","S_max","D_h", bf16] @rolling_window @layout=paged(256)
 ```
+
+(Illustrative notation, not parsed syntax: no frontend accepts this spelling.
+The Python handle is `tessera.cache.KVCacheHandle(num_heads, head_dim, max_seq,
+dtype, page_size=…)`, and its `page_size` is recorded but does not yet
+physically page storage — see `python/tessera/cache/handle.py`.)
 
 Movement plan:
 
@@ -154,5 +234,6 @@ Any tuned layout/movement plan must include:
 - vector and TMA accesses satisfy alignment
 - shared-memory swizzles match MMA/ldmatrix access patterns
 - async copies have completion edges before use
-- mbarrier plans are only emitted for Hopper+ targets
+- mbarrier plans are only emitted for targets whose profile reports
+  `supports_mbarrier`
 - distributed layout changes lower through typed collectives

@@ -220,3 +220,66 @@ def test_jvp_gamma_without_beta(data):
         lambda x, g: ops.layer_norm(x, gamma=g, eps=EPS), (x, gamma), (tx, tg))
     fd = (_ref(x + _H * tx, gamma + _H * tg) - _ref(x - _H * tx, gamma - _H * tg)) / (2 * _H)
     np.testing.assert_allclose(np.asarray(tangent), fd, rtol=1e-6, atol=1e-7)
+
+
+# Explicit ``None`` keywords mean "omitted" (Codex review on PR #1118).
+# ``gamma=None, beta=b`` used to stop keyword promotion at the None, so the
+# tape recorded only x while the rule returned three cotangents ("returned 3
+# cotangents, expected 1"), and forward mode silently dropped beta.
+_EXPLICIT_NONE = {
+    "gamma_none_beta": (
+        lambda x, b: ops.layer_norm(x, gamma=None, beta=b, eps=EPS),
+        lambda x, b: _ref(x, None, b),
+        "beta",
+    ),
+    "gamma_beta_none": (
+        lambda x, g: ops.layer_norm(x, gamma=g, beta=None, eps=EPS),
+        lambda x, g: _ref(x, g, None),
+        "gamma",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_EXPLICIT_NONE))
+def test_vjp_explicit_none_keyword(data, case):
+    x, gamma, beta, probe = data
+    fwd, ref, which = _EXPLICIT_NONE[case]
+    p = beta if which == "beta" else gamma
+    grads = ts.autodiff.grad(
+        lambda x, p: ops.sum(ops.mul(fwd(x, p), probe)), argnums=(0, 1))(x, p)
+    assert len(grads) == 2
+    scalar = lambda x, p: float((ref(x, p) * probe).sum())  # noqa: E731
+    for i, g in enumerate(grads):
+        fd = _fd_grad(scalar, (x, p), i)
+        assert np.abs(np.asarray(g)).max() > 1e-3
+        np.testing.assert_allclose(np.asarray(g), fd, rtol=1e-6, atol=1e-7)
+
+
+def test_vjp_explicit_none_both(data):
+    x, _, _, probe = data
+    dx = ts.autodiff.grad(lambda x: ops.sum(ops.mul(
+        ops.layer_norm(x, gamma=None, beta=None, eps=EPS), probe)))(x)
+    fd = _fd_grad(lambda x: float((_ref(x) * probe).sum()), (x,), 0)
+    np.testing.assert_allclose(np.asarray(dx), fd, rtol=1e-6, atol=1e-7)
+
+
+def test_vjp_explicit_none_gamma_x_only(data):
+    """The reviewer's exact spelling: grad w.r.t. x alone, beta a constant."""
+    x, _, beta, probe = data
+    dx = ts.autodiff.grad(lambda x: ops.sum(ops.mul(
+        ops.layer_norm(x, gamma=None, beta=beta, eps=EPS), probe)))(x)
+    fd = _fd_grad(lambda x: float((_ref(x, None, beta) * probe).sum()), (x,), 0)
+    np.testing.assert_allclose(np.asarray(dx), fd, rtol=1e-6, atol=1e-7)
+
+
+@pytest.mark.parametrize("case", sorted(_EXPLICIT_NONE))
+def test_jvp_explicit_none_keyword(data, case):
+    x, gamma, beta, _ = data
+    fwd, ref, which = _EXPLICIT_NONE[case]
+    p = beta if which == "beta" else gamma
+    rng = np.random.default_rng(11)
+    tx, tp = rng.standard_normal(x.shape), rng.standard_normal(p.shape)
+    primal, tangent = ts.autodiff.jvp(fwd, (x, p), (tx, tp))
+    np.testing.assert_allclose(np.asarray(primal), ref(x, p), rtol=1e-12)
+    fd = (ref(x + _H * tx, p + _H * tp) - ref(x - _H * tx, p - _H * tp)) / (2 * _H)
+    np.testing.assert_allclose(np.asarray(tangent), fd, rtol=1e-6, atol=1e-7)

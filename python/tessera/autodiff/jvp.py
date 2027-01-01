@@ -4106,24 +4106,52 @@ def jvp_abs(primals, tangents, **_):
 
 
 @_jvp("layer_norm")
-def jvp_layer_norm(primals, tangents, *, eps=1e-5, **_):
-    """y = (x - μ) / σ with μ/σ over the trailing axis.  Apply the Jacobian
-    directly to the tangent — same structure as the VJP, but propagating
-    forward."""
-    (x,) = primals
-    (dx,) = tangents
+def jvp_layer_norm(primals, tangents, *, eps=1e-5, gamma=None, beta=None, **_):
+    """y = xhat * gamma + beta, xhat = (x - μ) / σ over the trailing axis.
+
+    ``primals`` is ``(x,)``, ``(x, gamma)`` or ``(x, gamma, beta)`` — the
+    operand slots of ``vjp_layer_norm``, which is the operand-naming
+    authority for both modes. A ``None`` gamma (the placeholder kept for
+    ``beta=`` without ``gamma``) means no scale. Tangents propagate from all
+    three:  dy = dxhat * gamma + xhat * dgamma + dbeta.
+
+    ``gamma`` / ``beta`` keywords are a fallback for an affine operand the
+    trace did not promote to a primal: it is applied as a constant (zero
+    tangent) rather than dropped. ``**_`` used to swallow it, so the primal
+    itself silently lost the scale or shift.
+    """
+    if not 1 <= len(primals) <= 3 or len(tangents) != len(primals):
+        raise ValueError(
+            "layer_norm JVP takes (x[, gamma[, beta]]) primals with one "
+            f"tangent each; got {len(primals)} primals, {len(tangents)} tangents"
+        )
+    x, p_gamma, p_beta = (tuple(primals) + (None, None))[:3]
+    dx, dgamma, dbeta = (tuple(tangents) + (None, None))[:3]
+    if len(primals) >= 2:
+        gamma = p_gamma
+    if len(primals) >= 3:
+        beta = p_beta
     x_arr = np.asarray(x, dtype=np.float64)
     dx_arr = np.asarray(dx, dtype=np.float64)
     mean = x_arr.mean(axis=-1, keepdims=True)
     var = x_arr.var(axis=-1, keepdims=True)
     inv = 1.0 / np.sqrt(var + eps)
-    y = (x_arr - mean) * inv
+    xhat = (x_arr - mean) * inv
     dmean = dx_arr.mean(axis=-1, keepdims=True)
-    dvar = ((x_arr - mean) * dx_arr).mean(axis=-1, keepdims=True)
-    dy = inv * (dx_arr - dmean) - 0.5 * y * inv * inv * (2.0 * dvar) / inv
-    # Simplification: standard layer-norm JVP is
-    #   dy = inv * (dx - dx.mean()) - y * (((x-mean)*dx).mean()) * inv*inv
-    dy = inv * (dx_arr - dmean) - y * (((x_arr - mean) * dx_arr).mean(axis=-1, keepdims=True)) * inv * inv
+    # Standard layer-norm JVP:
+    #   dxhat = inv * (dx - mean(dx)) - xhat * mean((x-mean)*dx) * inv^2
+    dxhat = inv * (dx_arr - dmean) - xhat * (((x_arr - mean) * dx_arr).mean(axis=-1, keepdims=True)) * inv * inv
+    y, dy = xhat, dxhat
+    if gamma is not None:
+        g = np.asarray(gamma, dtype=np.float64)
+        y = xhat * g
+        dy = dxhat * g
+        if dgamma is not None:
+            dy = dy + xhat * np.asarray(dgamma, dtype=np.float64)
+    if beta is not None:
+        y = y + np.asarray(beta, dtype=np.float64)
+        if dbeta is not None:
+            dy = dy + np.asarray(dbeta, dtype=np.float64)
     return y, dy
 
 

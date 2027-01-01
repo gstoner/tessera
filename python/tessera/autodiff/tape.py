@@ -942,6 +942,15 @@ def promote_operand_kwargs(
                 continue
             break
         v = remaining[pname]
+        if v is None and has_none_default(pname) and later_operand_exists(k + 1):
+            # An explicit `gamma=None` means the same as omitting it: keep the
+            # slot as a None placeholder so a later keyword operand
+            # (`layer_norm(x, gamma=None, beta=b)`) is still promoted. Before,
+            # promotion stopped here, the rule bound beta by name and returned
+            # a cotangent for an operand the tape never recorded.
+            remaining.pop(pname)
+            out.append(None)
+            continue
         if v is None or isinstance(v, (bool, str)):
             break
         if _describe(v) is _NON_ARRAY:

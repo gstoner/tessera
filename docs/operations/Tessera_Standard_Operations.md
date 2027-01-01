@@ -4,7 +4,7 @@ classification: Normative
 authority: TSOL v1 scope, admission, semantics, numerical policy, determinism, effects, and lowering obligations
 scope: Curated portable core; not the exhaustive tessera.ops inventory or a backend-status report
 tsol_version: 1
-last_updated: 2026-07-13
+last_updated: 2027-01-01
 generated_dashboard: docs/audit/generated/tsol_coverage.md
 ---
 
@@ -14,6 +14,19 @@ The Tessera Standard Operator Library (TSOL) defines the curated, portable core
 of `tessera.ops`. It standardizes operator semantics and compiler obligations;
 it does not duplicate the exhaustive Python API or claim that every target has
 a native kernel.
+
+**Verification (2027-01-01).** Every linked document and source path, the
+generated operator catalog (against `python/tessera/compiler/tsol_coverage.py`),
+the effect lattice and each representative op's effect (against
+`python/tessera/compiler/effects.py` and `op_catalog.py`), the `TS_ERR_*`
+registrations (`python/tessera/compiler/diagnostic_codes.py`), the
+`ScheduleArtifact` fields (`python/tessera/ops.pyi`) and the collective status
+vocabulary (`python/tessera/collectives.py`) were re-read against the tree at
+that date. This document carries no per-device execution status: which ops and
+dtypes execute natively on which device is owned by the generated
+[`runtime_execution_matrix.md`](../audit/generated/runtime_execution_matrix.md)
+(Decision #26). Device proof never transfers between architectures (gfx1151
+and gfx1201 are separate lanes; sm_120 proof is the RTX 5070 only).
 
 This document answers three questions:
 
@@ -30,7 +43,7 @@ sources:
 | Exact Python signatures and implemented behavior | [`docs/spec/PYTHON_API_SPEC.md`](../spec/PYTHON_API_SPEC.md) and `python/tessera/ops.pyi` |
 | Graph IR semantics | [`docs/spec/GRAPH_IR_SPEC.md`](../spec/GRAPH_IR_SPEC.md) |
 | Contract coverage and lowering status | [Generated TSOL coverage dashboard](../audit/generated/tsol_coverage.md) |
-| Native execution proof for an exact target | Backend target maps linked from [`docs/audit/backend/BACKEND_AUDIT.md`](../audit/backend/BACKEND_AUDIT.md) |
+| Native execution proof for an exact target | [`docs/audit/generated/runtime_execution_matrix.md`](../audit/generated/runtime_execution_matrix.md), with backend context in [`docs/audit/backend/BACKEND_AUDIT.md`](../audit/backend/BACKEND_AUDIT.md) |
 
 ## TSOL Scope, Admission, And Versioning
 
@@ -113,8 +126,9 @@ aggregate backend axis.
 These axes are independent. A complete semantic or lowering contract does not
 imply native execution on every target. Likewise, `backend_kernel = complete`
 is an all-declared-target aggregate: exact-target proof may exist while that
-aggregate remains incomplete. Consult the relevant generated target map before
-making a target-specific statement. Structural operations such as `tile_view`
+aggregate remains incomplete. Consult the generated
+[runtime execution matrix](../audit/generated/runtime_execution_matrix.md)
+before making a target-specific statement. Structural operations such as `tile_view`
 may correctly use a terminal `no_kernel_required` disposition.
 
 ## Implementation Status
@@ -123,8 +137,8 @@ may correctly use a terminal `no_kernel_required` disposition.
 |-------|------------------------|-----------|
 | Public/eager surface | Catalog membership promises the standard semantic contract, not that every public helper is a TSOL member. | Python API specification, `ops.pyi`, runtime tests |
 | Compiler contract | Every catalog member must have registry and Graph IR lowering dispositions. | Generated TSOL dashboard and primitive registry |
-| Exact-target execution | Native, JIT, artifact-only, fallback, and by-design states are target-specific evidence. | Backend target maps and execution fixtures |
-| Distributed execution | `MockRankGroup` and single-process behavior support tests; native NCCL/RCCL transport is not yet wired and reports `backend_unavailable`. | `python/tessera/collectives.py` and collective tests |
+| Exact-target execution | Native, JIT, artifact-only, fallback, and by-design states are target-specific evidence. | `docs/audit/generated/runtime_execution_matrix.md` and execution fixtures |
+| Distributed execution | `MockRankGroup` and single-process behavior support tests. An NCCL/RCCL executor exists for an explicit local topology: it reports `hardware_runtime` only when its host probe finds the collective and device runtime libraries and enough visible devices, and `backend_unavailable` otherwise; `mpi` always reports `backend_unavailable`. **Corrected 2027-01-01:** this row used to say native NCCL/RCCL transport "is not yet wired"; the executor (`_NCCLExecutor`, `_native_probe`) has since landed. No multi-rank hardware proof is claimed here. | `python/tessera/collectives.py` and collective tests |
 
 ## Open Actions
 
@@ -133,7 +147,7 @@ may correctly use a terminal `no_kernel_required` disposition.
 | TSOL-A1 | Review the broader public `tessera.ops` surface for additional TSOL v1 admissions. | Each admitted operation satisfies the admission checklist and lands with registry, API, tests, and regenerated docs. |
 | TSOL-A2 | Reconcile exact signature differences between the runtime, Python API specification, and `ops.pyi`, including RNG seed typing and keyword-only behavior. | Signature conformance is mechanically tested for the TSOL catalog. |
 | TSOL-A3 | Complete the deterministic-mode enforcement matrix across reductions, collectives, RNG, and autotuning. | Each TSOL operation either proves deterministic execution or emits the documented nondeterminism error. |
-| TSOL-A4 | Wire and verify native NCCL/RCCL collective transport. | Multi-rank hardware execution fixtures pass and the adapters no longer return `backend_unavailable`. |
+| TSOL-A4 | Verify the native NCCL/RCCL collective executor on multi-device hardware. (The executor is wired; see Implementation Status.) | Multi-rank hardware execution fixtures pass on a host whose probe reports `hardware_runtime`, with the result recorded in the runtime execution matrix. |
 | TSOL-A5 | Clarify or replace the all-target `backend_kernel` aggregate with an exact-target readiness view. | Readers can distinguish per-target native proof from universal target completeness without interpreting registry internals. |
 
 ## Tensor, Dtype, Layout, And Numeric Policy
@@ -216,7 +230,8 @@ Autotuned TSOL operations produce or consume a guarded schedule artifact:
 | Operator name and version | Stable operation identity. |
 | Shape and layout | Prevent stale cache reuse. |
 | Numeric policy | Capture dtype, accumulator, rounding, scale, and determinism. |
-| Target architecture | Bind evidence to an exact architecture such as `sm90`, `gfx1151`, or `amx_avx512`. |
+| Target architecture | Bind evidence to an exact architecture such as `sm_120`, `gfx1151`, `gfx1201`, or `avx512`. **Corrected 2027-01-01:** the example list used to name `amx_avx512`; AMX is a retired target (superseded by ACE), and `gfx1151` / `gfx1201` evidence never transfers between the two. |
+| Toolchain identity | Record the toolchain and delegate version the measurement was taken under, so a toolkit upgrade misses the cache rather than reusing a stale entry (Decision #11, amended; `python/tessera/compiler/toolchain_identity.py`, consumed by `autotune_v2.py`). |
 | Movement plan | Record prefetch, async copy, memory spaces, overlap, and staging. |
 | Tile knobs | Record blocks, warps, stages, vector width, and swizzle. |
 | Hash | Provide a reproducible replay and diagnostic key. |

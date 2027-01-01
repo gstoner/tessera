@@ -1,13 +1,28 @@
 ---
 status: Normative
 classification: Normative
-last_updated: 2026-07-13
+last_updated: 2027-01-01
 ---
 
 # Tessera Lowering Pipeline Specification
-**Status:** Normative — grounded in `src/transforms/lib/` and `src/compiler/tile_opt_fa4/lib/` Phase 1–8 implementations
-**Last updated:** July 13, 2026
-**Cross-references:** `docs/spec/COMPILER_REFERENCE.md` §Pass Pipeline Registry, `docs/spec/GRAPH_IR_SPEC.md`, `docs/spec/TARGET_IR_SPEC.md`
+**Status:** Normative — grounded in `src/transforms/lib/`, `src/compiler/tile_opt_fa4/lib/`, `src/compiler/codegen/tessera_gpu_backend_NVIDIA/`, and the per-backend `Passes.cpp` pipeline registrations
+**Last updated:** January 1, 2027
+**Cross-references:** `docs/spec/COMPILER_REFERENCE.md` §2 "Named Pipelines And Target Paths" and §3 "Core Pass Registry", `docs/spec/GRAPH_IR_SPEC.md`, `docs/spec/TARGET_IR_SPEC.md`
+
+**Verification (2027-01-01).** Every pipeline name, pass name, CLI flag, pass
+option and default, source path, emitted op name, and Python entry point in
+this document was re-read against the tree at that date
+(`src/transforms/lib/Passes.cpp`, the pass sources cited per section, the
+backend `Passes.cpp` / `NVIDIALowering.cpp` registrations,
+`tools/tessera-opt/tessera-opt.cpp`, `python/tessera/compiler/{driver,capabilities,canonical_compile,target_ir}.py`).
+Stale items were fixed in place; stale *architectural* statements carry a
+dated **Corrected 2027-01-01** banner. This document does **not** carry
+per-device execution status: which ops, dtypes and shapes execute natively on
+which device is owned by the generated
+[`runtime_execution_matrix.md`](../audit/generated/runtime_execution_matrix.md)
+(Decision #26). Where the two disagree, the matrix wins, and a device claim
+never transfers to a sibling architecture (gfx1151 and gfx1201 are separate
+proof lanes; sm_120 proof is the RTX 5070 only).
 
 ---
 
@@ -18,14 +33,21 @@ native execution. A family name never inherits hardware proof from a different
 architecture: the generated execution matrix is the authority for the exact
 `(target, compiler_path)` proof row.
 
-- `rocm` is the family selector; the current native HIP evidence is for
-  `rocm_gfx1151` (RDNA 3.5 / Wave32) and is carried by the generic runtime
-  route's exact-target evidence.
-- `nvidia_sm120` (consumer Blackwell) has native CUDA execution for its proven
-  rows. SM80, SM90, and SM100 pipeline contracts and specialized WGMMA/TCGEN05
-  paths remain separately scoped until they have matching-device evidence.
+- `rocm` is the family selector and inherits no proof. The fleet's ROCm parts
+  are RDNA (**gfx1151**, RDNA 3.5; **gfx1201**, RDNA4) and use **WMMA**; MFMA is
+  CDNA-only and hardware-gated. gfx1151 and gfx1201 are separate proof lanes —
+  read each `rocm_<arch>` row in the matrix; evidence never transfers.
+- `nvidia_sm120` (consumer Blackwell; fleet part = RTX 5070) has native CUDA
+  rows in the matrix. SM80, SM90, and SM100 pipeline contracts and the
+  specialized WGMMA/TCGEN05 paths remain separately scoped until they have
+  matching-device evidence.
 - An artifact-only row is an unsupported or unproven *row*, not a statement
   that the complete ROCm or NVIDIA backend cannot execute.
+
+> **Corrected 2027-01-01.** Earlier revisions said "the current native HIP
+> evidence is for `rocm_gfx1151`" only. That omitted gfx1201 (commissioned
+> 2026-09-13) and restated per-device status this spec does not own; the
+> matrix is now the only source for it.
 
 See [`runtime_execution_matrix.md`](../audit/generated/runtime_execution_matrix.md)
 and [`rocm_target_map.md`](../audit/generated/rocm_target_map.md) for current
@@ -33,21 +55,39 @@ per-op proof, fallback, and exact-device scope.
 
 ### Shipped named lowering pipelines (canonical truth)
 
-CLAUDE.md Architecture Decision #19 + #20 are normative for these. The
-current set registered in `tools/tessera-opt/tessera-opt.cpp` is:
+CLAUDE.md Architecture Decision #19 + #20 are normative for these. Pipelines
+are registered by the library that owns them and linked into `tessera-opt`
+(`tools/tessera-opt/tessera-opt.cpp` registers only the Apple `-full` spines
+directly); the registration site is listed per row. The Status column states
+compiler behavior only — native execution per op/dtype/device is in
+[`runtime_execution_matrix.md`](../audit/generated/runtime_execution_matrix.md).
 
-| Pipeline | Target | Phase | Status |
-|----------|--------|-------|--------|
-| `tessera-lower-to-x86` | x86 AMX/AVX-512 | 2 | ✅ executable runtime |
-| `tessera-lower-to-gpu` | NVIDIA CUDA target family: SM80/90/100 contracts plus SM120 consumer Blackwell | 3 | ✅ implemented / lit-testable; native CUDA runtime is proven for supported `nvidia_sm120` rows; other architecture-specific contracts remain separately scoped |
-| `tessera-lower-to-rocm` | AMD ROCm target family: CDNA MFMA and RDNA WMMA, including gfx1151 RDNA 3.5 | 8 | ✅ implemented / lit-testable; native HIP runtime is proven for supported `rocm_gfx1151` rows; CDNA and other RDNA targets require exact-device promotion |
-| `tessera-lower-to-apple_cpu` | Apple Silicon CPU (artifact) | 8.1 | ✅ lit-testable |
-| `tessera-lower-to-apple_cpu-runtime` | Apple Silicon CPU (Accelerate cblas_sgemm + BNNS f16/bf16) | 8.2 | ✅ executable runtime |
-| `tessera-lower-to-apple_gpu` | Apple Silicon GPU (artifact) | 8.1 | ✅ lit-testable |
-| `tessera-lower-to-apple_gpu-runtime` | Apple Silicon GPU (MPS, MPSGraph, custom MSL, additive Metal 4 lanes, and packaged-kernel ABI validation) | 8.3 → Metal 4 + PK1–PK7 | ✅ executable runtime on capable Darwin hosts |
-| `tessera-nvidia-pipeline-{sm90,sm100,sm120}` | NVIDIA target-specific composition | 3+ | ✅ registered / lit-testable; runtime proof is target- and op-specific (currently sm120 rows) |
-| `tessera-spectral-pipeline` | Spectral solver end-to-end | 5 | ✅ via `ts-spectral-opt` |
-| `tpp-space-time` | Tensor Parallel Primitives | 5 | ✅ via `tessera-opt` (4/4 lit fixtures) |
+| Pipeline | Registered in | Target | Phase | Status |
+|----------|---------------|--------|-------|--------|
+| `tessera-lower-to-x86` | `src/transforms/lib/Passes.cpp` | x86 (AVX-512 runtime ABI; see §3.5 for the retired AMX symbol) | 2 | ✅ implemented / lit-testable; requires `TESSERA_BUILD_X86_BACKEND=ON` for the `tessera_x86` Target IR |
+| `tessera-x86-executable` | `src/transforms/lib/Passes.cpp` | x86 typed family-plugin pipeline, Tile IR → native-ABI `tessera_x86` Target IR (`family=`, `arch=x86_64_avx512\|x86_64_base`, optional `level=` for generated kernels) | 2+ | ✅ implemented / lit-testable |
+| `tessera-lower-to-gpu` | `src/transforms/lib/Passes.cpp` | NVIDIA SM_90 chain (the pipeline's own description: "Full Phase 3 lowering chain to NVIDIA SM_90 GPU backend") | 3 | ✅ implemented / lit-testable |
+| `tessera-nvidia-pipeline` / `tessera-nvidia-pipeline-{sm90,sm100,sm120}` | `src/transforms/lib/Passes.cpp` (`addCUDA13PipelineForSM`) | NVIDIA per-SM Graph → typed-carrier composition (default = SM_90) | 3+ | ✅ registered / lit-testable; SM100/SM120 stop at architecture-owned typed carriers (no Hopper WGMMA/FA emitter) |
+| `tessera-lower-to-nvidia` / `-hopper` / `-blackwell` / `-nvidia-sm{90,100,120}` | `src/compiler/codegen/tessera_gpu_backend_NVIDIA/lib/Conversion/NVIDIALowering.cpp` | NVIDIA Tile IR → NVVM/PTX artifact contracts (exact-SM variants) | 3+ | ✅ registered when the NVIDIA backend is built |
+| `tessera-lower-to-rocm` | `src/compiler/codegen/Tessera_ROCM_Backend/lib/Conversion/Passes.cpp` | Compatibility alias of `tessera-rocm-backend`: typed `tessera_rocm` Target IR | 8 | ✅ implemented / lit-testable (`tessera-rocm-opt`, `check-tessera-rocm`) |
+| `tessera-rocm-executable` | same | Typed family-plugin ROCm pipeline, Graph/Tile → Target IR or HSACO | 8+ | ✅ implemented / lit-testable |
+| `tessera-lower-to-apple_cpu` | `src/compiler/codegen/Tessera_Apple_Backend/lib/Target/Apple/Passes.cpp` | Apple Silicon CPU Target IR (Accelerate artifact) | 8.1 | ✅ lit-testable |
+| `tessera-lower-to-apple_cpu-runtime` | same | Apple Silicon CPU runtime calls (Accelerate) | 8.2 | ✅ implemented / lit-testable |
+| `tessera-lower-to-apple_gpu` | same | Apple Silicon GPU Target IR (Metal artifact) | 8.1 | ✅ lit-testable |
+| `tessera-lower-to-apple_gpu-runtime` | same | Apple Silicon GPU runtime (MPS, MPSGraph, custom MSL, Metal 4 lanes) | 8.3 → Metal 4 | ✅ implemented / lit-testable |
+| `tessera-lower-to-apple_{cpu,gpu}-full` | `tools/tessera-opt/tessera-opt.cpp` | Value-preserving Graph→Schedule→Tile→Target Apple spines | 8+ | ✅ registered / lit-testable |
+| `tessera-spectral-pipeline` | `src/solvers/spectral/tools/ts-spectral-opt.cpp` | Spectral solver end-to-end | 5 | ✅ via `ts-spectral-opt` |
+| `tpp-space-time` | `src/solvers/tpp/lib/InitTPP.cpp` | Tensor Parallel Primitives | 5 | ✅ via `tessera-opt` (fixtures under `src/solvers/tpp/test/TPP/`) |
+
+> **Corrected 2027-01-01.** (1) The table used to say every pipeline is
+> registered in `tools/tessera-opt/tessera-opt.cpp`; registration lives in the
+> owning libraries. (2) `tessera-lower-to-x86` was labelled "x86 AMX/AVX-512":
+> **AMX is a retired target** (superseded by ACE, Decision #19); x86 native
+> proof means AVX-512. (3) `tessera-lower-to-rocm` was described as a "CDNA
+> MFMA and RDNA WMMA" lowering with gfx1151-only proof; it is a compatibility
+> alias producing typed `tessera_rocm` Target IR, the fleet's RDNA parts use
+> WMMA, and per-arch proof is in the matrix. (4) Status cells no longer
+> restate per-device execution.
 
 The §1 table below lists only the original x86 / GPU canonical pair to
 keep that section focused on Phase 2–3 contract; the full inventory
@@ -86,14 +126,26 @@ Tessera-authored production kernel.
 ### Python driver lowering paths
 
 `python/tessera/compiler/jit.py::JitFn` accepts `target=` as either a
-`GPUTargetProfile` or a string alias. String dispatch goes through
-`compiler/matmul_pipeline.py`; valid string targets per CLAUDE.md
-Architecture Decision #20 are: `"rocm"`, `"apple_cpu"`,
-`"apple_gpu"`. The Python object-model lowering passes (preserve debug
-markers across Schedule and Tile lowering, drop them at Target IR) are
+`GPUTargetProfile` or a string alias. Strings normalize through
+`compiler/capabilities.py::normalize_target` (aliases in `_ALIASES`, the
+accepted set in `TARGET_CAPABILITIES`; an unknown string raises
+`ValueError`), and `compiler/matmul_pipeline.py::normalize_target_kind`
+wraps it for dispatch. The Python object-model lowering passes (preserve
+debug markers across Schedule and Tile lowering, drop them at Target IR) are
 in `python/tessera/compiler/{schedule_ir,tile_ir,target_ir}.py`. Source
-of truth for marker elision is `target_ir.py`; lit fixtures verify the
-contract under `tests/tessera-ir/`.
+of truth for marker elision is `target_ir.py` (`tile.debug_artifact` /
+`tile.debug_barrier` lower to nothing; `TILE_METADATA_OPS` markers are
+flattened); lit fixtures verify the contract under `tests/tessera-ir/`.
+The deleted `tessera.queue.*` dialect is refused by `tile_ir.py` with
+`TILE_IR_LEGACY_QUEUE`.
+
+> **Corrected 2027-01-01.** This paragraph used to list the valid string
+> targets as only `"rocm"`, `"apple_cpu"`, `"apple_gpu"` (Decision #20's
+> original list). The accepted set is now `TARGET_CAPABILITIES` —
+> `cpu`, `x86`, `nvidia_sm{80,90,100,120}`, `rocm` plus exact
+> `rocm_gfx*` targets, `apple_cpu`, `apple_gpu` — with vendor and part-name
+> aliases (e.g. `sm_120`, `gfx1151`, `gfx1201`). Read the set from code, not
+> from this line. A target being accepted is not a claim that it executes.
 
 ### Halo + spectral pass-order matrices
 
@@ -116,24 +168,28 @@ claim universal native execution.
 
 | Pipeline | CLI flag | Target | Phase |
 |----------|----------|--------|-------|
-| `tessera-lower-to-x86` | `--tessera-lower-to-x86` | CPU (x86 AMX / AVX-512) | 2 |
-| `tessera-lower-to-gpu` | `--tessera-lower-to-gpu` | NVIDIA GPU family (SM80/90/100/120) | 3 |
+| `tessera-lower-to-x86` | `--tessera-lower-to-x86` | CPU (x86 AVX-512 runtime ABI) | 2 |
+| `tessera-lower-to-gpu` | `--tessera-lower-to-gpu` | NVIDIA SM_90 chain (per-SM variants: `tessera-nvidia-pipeline-{sm90,sm100,sm120}`) | 3 |
 
-Both pipelines start from the same Graph IR input (emitted by `@tessera.jit`) and produce different backend-specific IR. The IR stack at each stage is:
+Both pipelines start from the same Graph IR input (emitted by `@tessera.jit`) and produce different backend-specific IR. The principal stages are below; §2 lists every pass the registered pipelines add, including the legality/verification passes omitted here:
 
 ```
 Graph IR (tessera dialect)
-  → [EffectAnnotationPass]         tessera.effect attrs on func.func
-  → [CanonicalizeTesseraIRPass]    fusion patterns applied
+  → [Graph IR pre-lowering]        EffectAnnotation, CanonicalizeTesseraIR,
+                                   attention/SwiGLU/training-step fusion,
+                                   upstream canonicalize + CSE
+  → [LowerControlFlowToSCFPass]    tessera.control_* → scf.*
   → [DistributionLoweringPass]     tessera.shard → schedule.mesh.*
+  → [layout / dtype / contract legality]
   → [TilingPass]                   tessera.matmul → scf.for + tensor slices   ← x86 only
-  → [TileToX86Pass]                tiled matmul → func.call @tessera_x86_*    ← x86 only
-  → [TileIRLoweringPass]           schedule.mesh.region → tile.* + attn.*     ← GPU only
-  → [WarpSpecializationPass]       warp role assignment + queue barriers       ← GPU only
-  → [AsyncCopyLoweringPass]        tile.async_copy → TMA / cp.async           ← GPU only
-  → [NVWGMMALoweringPass]          tile.mma → wgmma.mma_async PTX             ← GPU only
+  → [TileToX86Pass]                tiled ops → func.call @tessera_x86_* +
+                                   tessera_x86.abi_call markers                ← x86 only
+  → [TileIRLoweringPass]           schedule.mesh.region → tile.* + tessera_attn.*  ← GPU only
+  → [WarpSpecializationPass]       schedule.warp producer/consumer regions     ← GPU only
+  → [AsyncCopyLoweringPass]        tile.async_copy → tile.tma.* / tile.cp_async.*  ← GPU only
+  → [NVWGMMALoweringPass]          tile.mma → func.call @tessera_nvidia_wgmma_* ← GPU (SM_90) only
   → [NVTMADescriptorPass]          TMA descriptor hoisting + mbarrier init     ← GPU only
-  → [NVFlashAttnKernelEmitter]     FA-4 kernel finalisation                    ← GPU only
+  → [NVFlashAttnKernelEmitter]     FA-4 kernel finalisation                    ← GPU (SM_90) only
 ```
 
 ---
@@ -152,11 +208,12 @@ GraphIRModule
 
 This path constructs IR objects directly, runs verifier checks before textual
 artifact emission, and records graph/schedule/tile/target hashes in compile
-bundle metadata. It supports CPU/x86, NVIDIA, Apple CPU/GPU, and ROCm targets.
-Native execution is available for supported x86/CPU and Apple CPU/GPU rows,
-for proven CUDA `nvidia_sm120` rows, and for proven HIP `rocm_gfx1151` rows.
-Unsupported dtype/layout/shape combinations and unproven sibling architectures
-remain explicit artifact or reference-fallback cases.
+bundle metadata (`python/tessera/compiler/driver.py::compile_graph_module`).
+It supports CPU/x86, NVIDIA, Apple CPU/GPU, and ROCm targets. Which rows
+execute natively on which device is recorded only in
+[`runtime_execution_matrix.md`](../audit/generated/runtime_execution_matrix.md);
+unsupported dtype/layout/shape combinations and unproven sibling
+architectures remain explicit artifact or reference-fallback cases.
 
 Debug switches:
 
@@ -176,33 +233,79 @@ Pipeline status is split by behavior type:
 
 | Pipeline | Semantic compiler behavior | Target artifact generation | Mock/runtime fallback | Native hardware runtime |
 |----------|----------------------------|----------------------------|-----------------------|-------------------------|
-| `tessera-lower-to-x86` | implemented / lit-testable | x86/CPU call artifacts | NumPy-backed CPU fallback for supported ops | AMX/AVX-512 hardware-runtime tests cover supported paths |
-| `tessera-lower-to-gpu` | implemented / lit-testable | NVIDIA target artifacts | explicit artifact/reference fallback outside the native envelope | native CUDA execution for supported `nvidia_sm120` rows; other SM-specific paths remain separately proven |
-| `tessera-lower-to-rocm` | implemented / lit-testable | ROCm Target IR / HSACO contracts | explicit artifact/reference fallback outside the native envelope | native HIP execution for supported `rocm_gfx1151` rows; CDNA and other RDNA targets remain separately proven |
+| `tessera-lower-to-x86` | implemented / lit-testable | x86/CPU call artifacts + `tessera_x86.abi_call` markers | NumPy-backed CPU fallback for supported ops | AVX-512 hardware-runtime lane; per-op rows in the execution matrix |
+| `tessera-lower-to-gpu` | implemented / lit-testable | NVIDIA target artifacts | explicit artifact/reference fallback outside the native envelope | per-SM rows in the execution matrix (sm_120 = RTX 5070 only) |
+| `tessera-lower-to-rocm` | implemented / lit-testable | typed ROCm Target IR (HSACO via `tessera-rocm-executable`) | explicit artifact/reference fallback outside the native envelope | per-arch `rocm_<gfx>` rows in the execution matrix (gfx1151 and gfx1201 never share proof) |
+
+All named Graph-entry pipelines share `addGraphIRPreLoweringPasses`
+(`src/transforms/lib/Passes.cpp`): `tessera-effect-annotation`,
+`tessera-canonicalize`, then the SwiGLU, MLA, native-sparse-attention,
+hybrid-attention, Lightning-attention, Delta-attention-chunking,
+lookahead-sparse-attention and training-step fusion passes, then upstream
+`canonicalize` and `cse`. Bracketed passes below are option-gated
+(`assign-layouts` / `legalize-dtypes` pipeline options or the target's
+dtype-legalization defaults; layout assignment defaults on for `x86` and
+`nvidia_*`).
+
+> **Corrected 2027-01-01.** §2.1/§2.2 used to list five and nine passes as the
+> complete "registered pass sequence". The registered pipelines now also run
+> the shared fusion prologue, control-flow lowering/guards, layout / dtype /
+> IR-contract / symbolic-dim legality, the Decision #32 metadata bracket
+> (`RecordMetadata` / `VerifyMetadataObligation`), and the tile dataflow
+> legality gates. The original passes keep their relative order.
 
 ### 2.1 `tessera-lower-to-x86`
 
 Registered pass sequence (executed in this order):
 
-1. `tessera-effect-annotation`
-2. `tessera-canonicalize`
-3. `tessera-distribution-lowering`
-4. `tessera-tiling`
-5. `tessera-tile-to-x86`
+1. Graph IR pre-lowering prologue (above)
+2. `LowerControlFlowToSCFPass`
+3. `ControlFlowTargetGuardPass("x86")`
+4. `tessera-distribution-lowering`
+5. [`LayoutAssignmentPass`]
+6. `LayoutLegalityPass`
+7. [`X86GraphLayoutMaterializationPass`]
+8. [`ComputeLegalizePass`]
+9. `IRContractLegalityPass`
+10. `SymbolicDimEqualityPass`
+11. `tessera-tiling`
+12. `tessera-tile-to-x86`
+13. [`StorageLegalizePass("x86")`]
 
 ### 2.2 `tessera-lower-to-gpu`
 
 Registered pass sequence (executed in this order):
 
-1. `tessera-effect-annotation`
-2. `tessera-canonicalize`
+1. Graph IR pre-lowering prologue (above)
+2. `LowerControlFlowToSCFPass`
 3. `tessera-distribution-lowering`
-4. `tessera-tile-ir-lowering`
-5. `tessera-warp-specialization`
-6. `tessera-async-copy-lowering`
-7. `tessera-nvwgmma-lowering`
-8. `tessera-nvtma-descriptor`
-9. `tessera-nvflash-attn-emitter`
+4. [`LayoutAssignmentPass`]
+5. `LayoutLegalityPass`
+6. [`NVIDIAGraphLayoutMaterializationPass`]
+7. [`ComputeLegalizePass`]
+8. `IRContractLegalityPass`
+9. `SymbolicDimEqualityPass`
+10. `RecordMetadataPass`
+11. `tessera-tile-ir-lowering`
+12. `VerifyMetadataObligationPass`
+13. `ControlFlowTargetGuardPass("nvidia_sm90")`
+14. `tessera-warp-specialization`
+15. `TileDataflowLegalityPass(PreLowering)`
+16. `tessera-async-copy-lowering`
+17. `tessera-nvwgmma-lowering`
+18. `tessera-nvtma-descriptor` (nested on `func.func`)
+19. `TileDataflowLegalityPass(Final)`
+20. `tessera-nvflash-attn-emitter`
+21. [`StorageLegalizePass("nvidia_sm90")` + `StoragePackConsumePass`]
+
+The per-SM `tessera-nvidia-pipeline-{sm90,sm100,sm120}` builders
+(`addCUDA13PipelineForSM`) follow the same shape with the SM threaded into
+`TileIRLowering` / `AsyncCopyLowering`. Differences: SM120 runs
+`TileIRLowering(canonical-recovery-only)` before the prologue and
+`PMV11Verifier` → `GraphToSchedule` → `ScheduleToTile` → `canonicalize` before
+`TileIRLowering`; `NVWGMMALowering` and `NVFlashAttnKernelEmitter` run **only
+for SM_90** — SM100 and SM120 retain typed MMA/attention carriers for their
+architecture-owned backend pipelines.
 
 ---
 
@@ -216,39 +319,48 @@ Each pass entry covers: purpose, CLI flag, input IR contract, output IR contract
 
 **File:** `src/transforms/lib/EffectAnnotationPass.cpp`  
 **CLI flag:** `--tessera-effect-annotation`  
-**Pipeline position:** 1 (both pipelines)
+**Pipeline position:** first pass of the shared Graph IR pre-lowering prologue (both pipelines; see §2)
 
 #### Purpose
 
-Infers the side-effect class of each `func.func` in the module and attaches `tessera.effect` as a string function attribute. This annotation is consumed downstream by `DistributionLoweringPass` (collective insertion) and by Python-side `@jit(deterministic=True)` validation.
+Derives the side-effect class of each `func.func` in the module from registered operation semantics and attaches `tessera.effect` as a string function attribute. This annotation is consumed downstream by `GPUCollectiveInsertionPass` / `AdjointCollectiveInsertionPass` (gradient-tensor collective insertion), differentiation, and scheduling legality. Python-side `@jit(deterministic=True)` validation is a separate decoration-time check (`EffectLattice.check_deterministic`, Decision #5).
+
+> **Corrected 2027-01-01.** Earlier revisions described inference as an
+> op-name table (`tessera.flash_attn` with `dropout_p`, `rng.*`,
+> `tessera_collective.*`, …) and named `DistributionLoweringPass` as the
+> consumer. Since W2.2 the pass never matches on op-name substrings: it reads
+> each op's registered `tessera.effect_kind` or its MLIR
+> `MemoryEffectOpInterface`, fails closed to `top` on anything unregistered,
+> and summarizes internal calls to a fixed point
+> (`src/transforms/lib/EffectAnnotationPass.cpp`,
+> `src/transforms/lib/SemanticEffects.cpp`). `DistributionLoweringPass` does
+> not read `tessera.effect`.
 
 #### Input IR contract
 
 - Valid `ModuleOp` containing `func.func` operations.
-- `tessera.*` ops may appear in function bodies.
+- `tessera.*` ops may appear in function bodies; Graph ops carry the catalog-emitted `tessera.effect_kind` attribute.
 - Some functions may already have a `tessera.effect` attribute (set by `GraphIRBuilder` for `deterministic=True` functions).
 
 #### Output IR contract
 
 - Every `func.func` in the module has a `tessera.effect` string attribute.
-- Attribute value is one of: `"pure"`, `"random"`, `"movement"`, `"state"`, `"collective"`, `"memory"`, `"io"`.
+- Attribute value is one of the `SemanticEffectLevel` lattice names: `"pure"` < `"random"` < `"movement"` < `"state"` < `"collective"` < `"memory"` < `"io"` < `"top"`.
 - No ops are modified or reordered.
 
-#### Effect inference rules
+#### Effect derivation rules
 
-Applied in order; the highest-level effect found wins (lattice join):
+The result is the lattice join over the function body:
 
-| Condition in function body | Effect level |
-|---------------------------|--------------|
-| `tessera.flash_attn` with `dropout_p` attr present and `!= 0.0` | `random` |
-| `tessera.copy` op | `memory` |
-| `schedule.prefetch`, `schedule.async_copy`, `schedule.await_movement`, `tile.async_copy`, or `tile.wait_async` | `movement` |
-| `tessera.kv_cache.*`, `tessera.ring.*`, `cache.*`, or `ring.*` | `state` |
-| `tessera_collective.*` or Graph-level `tessera.{all_reduce,reduce_scatter,all_gather,all_to_all}` | `collective` |
-| `rng.uniform` or `tessera.rng.*` | `random` |
-| Any argument with `tessera.effect = "write"` or `"reduce_*"` attribute | `memory` |
-| `func.call` to external non-tessera function | `io` |
-| None of the above | `pure` |
+| Source | Effect level |
+|--------|--------------|
+| Op with a `tessera.effect_kind` attribute | that level (an unparseable value → `top`; a `pure` claim on an op that is not memory-effect-free → `top`) |
+| Op without `tessera.effect_kind` that is memory-effect-free (incl. the `Pure` trait) | `pure` |
+| Op implementing `MemoryEffectOpInterface` with effects | `memory` |
+| Any other op | `top` (fail closed) |
+| Argument with `tessera.effect = "write"` or `"reduce_*"` | `memory` |
+| `func.call` to a declaration or an unresolved symbol | `io` |
+| `func.call` to a defined function in the module | that callee's summary (fixed point over the call graph, so recursion and cycles converge) |
 
 The `tessera_collective` Target dialect also owns the rank-local one-sided
 sequence `window.register` → `put_signal`/`signal`/`wait_signal` →
@@ -261,8 +373,8 @@ use-before-registration, and leaked windows before runtime dispatch.
 
 #### Invariants
 
-- **Pre-condition:** `tessera.effect` attribute, if already set, must equal `"pure"`. If it is set to any other value, the pass treats it as an override and skips inference for that function.
-- **Post-condition:** If a function's body infers an effect level higher than `"pure"` but the function already carries `tessera.effect = "pure"`, the pass emits an error and signals pipeline failure. This enforces the `@jit(deterministic=True)` contract.
+- **Declared `pure`:** if a function already carries `tessera.effect = "pure"` and its body derives anything higher, the pass emits an error and signals pipeline failure. This enforces the `@jit(deterministic=True)` contract on the MLIR side.
+- **Declared non-`pure`:** a pre-existing value is **joined** with the derived effect, never used to skip derivation; an unparseable declared value joins as `top`.
 - The pass does not modify any ops — it is annotation-only.
 
 #### IR example
@@ -290,11 +402,11 @@ func.func @stable_fwd(%x: tensor<128x256xbf16>) -> tensor<128x256xbf16>
 
 **File:** `src/transforms/lib/CanonicalizeTesseraIR.cpp`  
 **CLI flag:** `--tessera-canonicalize`  
-**Pipeline position:** 2 (both pipelines)
+**Pipeline position:** second pass of the shared prologue, before the fusion passes (both pipelines)
 
 #### Purpose
 
-Applies four greedy rewrite patterns to simplify and fuse Graph IR ops. Runs `applyPatternsAndFoldGreedily` — patterns may fire repeatedly until fixed point.
+Applies greedy rewrite patterns to simplify and fuse Graph IR ops via `applyPatternsGreedily` — patterns may fire repeatedly until fixed point (non-convergence is reported as a warning, not a failure). The set is: `tessera.transpose`'s ODS canonicalization patterns; the four patterns in the table below plus `TransposeThroughPointwise` (sinks a transpose under a single-use unary pointwise op) and `EraseIdentityCast` (drops an attribute-free same-type `tessera.cast`; a cast carrying `tessera.layout` is a layout marker and is kept); the shared composite decompositions from `CompositeDecomposition.h` (e.g. `target_verify` → softmax, `ntk_rope` → rope); and, only with `--ann-reassociate` (default `false`), `ComposeConstantANN`.
 
 #### Input IR contract
 
@@ -330,7 +442,7 @@ Applies four greedy rewrite patterns to simplify and fuse Graph IR ops. Runs `ap
 **File:** `src/transforms/lib/DistributionLoweringPass.cpp`  
 **CLI flag:** `--tessera-distribution-lowering`  
 **Pass options:** `--mesh-axes=<str>`, `--mesh-sizes=<str>`  
-**Pipeline position:** 3 (both pipelines)
+**Pipeline position:** after `LowerControlFlowToSCFPass` (both pipelines; §2.1 step 4, §2.2 step 3)
 
 #### Purpose
 
@@ -392,8 +504,8 @@ func.func @step(%a: tensor<128x256xbf16>) attributes {tessera.effect = "memory"}
 
 **File:** `src/transforms/lib/TilingPass.cpp`  
 **CLI flag:** `--tessera-tiling`  
-**Pass options:** `--tile-m=<int>`, `--tile-n=<int>`, `--tile-k=<int>`
-**Pipeline position:** 4 (x86 pipeline only)
+**Pass options:** `--tile-m=<int>`, `--tile-n=<int>`, `--tile-k=<int>`, `--value-mode=<bool>`  
+**Pipeline position:** §2.1 step 11 (x86 pipeline only)
 
 #### Purpose
 
@@ -411,6 +523,7 @@ target-specific gate.
 | `--tile-m` | `int` | `16` | M-dimension tile size (rows per outer loop step). |
 | `--tile-n` | `int` | `16` | N-dimension tile size (cols per outer loop step). |
 | `--tile-k` | `int` | `16` | K-reduction tile size (lanes per reduction step). |
+| `--value-mode` | `bool` | `false` | Preserve strict value-executable envelopes as registered Tile IR instead of expanding to artifact tiling. |
 
 #### Input IR contract
 
@@ -462,32 +575,44 @@ target-specific gate.
 
 **File:** `src/transforms/lib/TileToX86Pass.cpp`  
 **CLI flag:** `--tessera-tile-to-x86`  
-**Pass options:** `--prefer-amx=<bool>`  
-**Pipeline position:** 5 (x86 pipeline only)
+**Pass options:** `--prefer-amx=<bool>`, `--architecture=avx512|base`  
+**Pipeline position:** §2.1 step 12 (x86 pipeline only); also the core of `tessera-x86-executable` with `prefer-amx=false`
 
 #### Purpose
 
-Replaces `tessera.matmul` and `tessera.fused_epilogue` ops (with static BF16/F16 input tensors) with `func.call` to tessera x86 backend C functions. This is the final x86 lowering step that produces callable code against the pre-built x86 AMX/AVX-512 GEMM kernels.
+Replaces `tessera.matmul` and `tessera.fused_epilogue` ops (with static BF16 input tensors) — and, beyond GEMM, the registered x86 op families (KV-cache create/append/prune/read and `tessera.cache.commit`/`rollback` through the handle ABI, reductions, softmax, norms, attention, elementwise and the other `tessera_x86_avx512_*` / `tessera_x86_base_*` symbols in the pass) — with `func.call` to tessera x86 backend C functions. Every such call is then paired with a registered `tessera_x86.abi_call {symbol, abi = "tessera_x86_c"}` marker so the Target boundary stays visible to verification and hashing (Decision #19). The pass fails with a diagnostic unless the build has the `tessera_x86` Target IR (`TESSERA_BUILD_X86_BACKEND=ON`).
 
-#### Pass option
+> **Corrected 2027-01-01.** This section used to present AMX and AVX-512 as
+> peer execution targets and to accept F16 GEMM operands. **AMX is a retired
+> target** (ACE supersedes it; no fleet hardware, none planned): the
+> `tessera_x86_amx_gemm_bf16` symbol survives only as an IR-level contract.
+> Note the code fact that `--prefer-amx` still **defaults to `true`** and the
+> named `tessera-lower-to-x86` pipeline constructs the pass with that default,
+> so it emits the AMX symbol name for BF16 GEMM; `tessera-x86-executable`
+> passes `prefer-amx=false`. F16 GEMM operands are now **refused** with a
+> diagnostic (the bf16-only symbol would have decoded them as bf16), as are
+> mixed-dtype operands and epilogues other than none/GELU (Decision #21).
+
+#### Pass options
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `--prefer-amx` | `bool` | `true` | If `true`, emit `tessera_x86_amx_gemm_bf16`. If `false`, always emit `tessera_x86_avx512_gemm_bf16`. |
+| `--prefer-amx` | `bool` | `true` | If `true`, GEMM lowers to the retired `tessera_x86_amx_gemm_bf16` symbol; if `false`, to `tessera_x86_avx512_gemm_bf16`. |
+| `--architecture` | `string` | `avx512` | `avx512` or `base`. `base` selects the portable `tessera_x86_base_*` symbols and skips GEMM/epilogue lowering; any other value is an error. |
 
-#### x86 backend C functions called
+#### x86 backend C functions called (GEMM path)
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `tessera_x86_amx_gemm_bf16` | `(i64 aPtr, i64 bPtr, i64 cPtr, i64 M, i64 N, i64 K, f32 beta)` | AMX BF16 GEMM |
-| `tessera_x86_avx512_gemm_bf16` | same | AVX-512 BF16 GEMM fallback |
+| `tessera_x86_amx_gemm_bf16` | `(i64 aPtr, i64 bPtr, i64 cPtr, i64 M, i64 N, i64 K, f32 beta)` | Retired AMX BF16 GEMM symbol (IR contract only) |
+| `tessera_x86_avx512_gemm_bf16` | same | AVX-512 BF16 GEMM |
 | `tessera_x86_epilogue_bias_fp32` | `(i64 cPtr, i64 biasPtr, i64 M, i64 N)` | Bias add |
 | `tessera_x86_epilogue_bias_gelu_fp32` | same | Bias add + GELU |
 
 #### Input IR contract
 
-- `tessera.matmul` ops with static ranked BF16/F16 input tensors (typically tiled by `TilingPass`).
-- `tessera.fused_epilogue` ops with static shapes.
+- `tessera.matmul` ops with static ranked BF16 input tensors of one shared element type (typically tiled by `TilingPass`).
+- `tessera.fused_epilogue` ops with static shapes and epilogue none or GELU.
 
 #### Output IR contract
 
@@ -498,14 +623,15 @@ For each `tessera.matmul %A, %B : tensor<MxKxbf16>, tensor<KxNxbf16> -> tensor<M
 3. `memref.alloc()` → `memref<MxNxf32>`
 4. External C function declaration added to the module (once per unique function name).
 5. `memref.extract_aligned_pointer_as_index` + `arith.index_cast` to extract raw `i64` pointers.
-6. `func.call @tessera_x86_amx_gemm_bf16(aPtr, bPtr, cPtr, M, N, K, beta)`
+6. `func.call @tessera_x86_{amx,avx512}_gemm_bf16(aPtr, bPtr, cPtr, M, N, K, beta)` (per `--prefer-amx`)
 7. `bufferization.to_tensor %C_buf` → `tensor<MxNxf32>`
+8. A `tessera_x86.abi_call {symbol = "...", abi = "tessera_x86_c"}` marker beside every `tessera_x86_*` call.
 
 For `tessera.fused_epilogue`: same GEMM lowering, followed by the appropriate epilogue C function call.
 
 #### Invariants
 
-- After this pass, no `tessera.matmul` or `tessera.fused_epilogue` ops remain for static BF16/F16 types.
+- After this pass, no `tessera.matmul` or `tessera.fused_epilogue` ops remain for static BF16 types; any GEMM configuration the pass cannot lower (F16, mixed dtype, unsupported epilogue) fails with a named diagnostic rather than being left behind.
 - All required external C function declarations are present exactly once in the module.
 
 ---
@@ -514,12 +640,12 @@ For `tessera.fused_epilogue`: same GEMM lowering, followed by the appropriate ep
 
 **File:** `src/transforms/lib/TileIRLoweringPass.cpp`  
 **CLI flag:** `--tessera-tile-ir-lowering`  
-**Pass options:** `--tile-q=<int>`, `--tile-kv=<int>`, `--sm=<int>`  
-**Pipeline position:** 4 (GPU pipeline only)
+**Pass options:** `--tile-q=<int>`, `--tile-kv=<int>`, `--sm=<int>`, `--canonical-recovery-only=<bool>`  
+**Pipeline position:** §2.2 step 11 (GPU pipelines only)
 
 #### Purpose
 
-Lowers `schedule.mesh.region` bodies containing `tessera.flash_attn` into FA-4 Tile IR ops. Also handles `tessera.matmul` inside `mesh.region` bodies by emitting the `tile.async_copy` + `tile.mma` + `tile.wait_async` GPU tiling sequence.
+Lowers `schedule.mesh.region` bodies containing `tessera.flash_attn` into FA-4 Tile IR ops. For `--sm` below 120 it also handles `tessera.matmul` (and K-reduction `tessera.add`) inside `mesh.region` bodies by emitting the `tile.async_copy` + `tile.mma` + `tile.wait_async` GPU tiling sequence; for SM120 the matmul producers arrive already typed through `GraphToSchedule` / `ScheduleToTile` (§2.2), and an untyped SM120 `tessera.matmul` is refused.
 
 #### Pass options
 
@@ -527,7 +653,13 @@ Lowers `schedule.mesh.region` bodies containing `tessera.flash_attn` into FA-4 T
 |--------|------|---------|-------------|
 | `--tile-q` | `int` | `64` | Q tile rows. Must match the GPU WGMMA tile granularity. |
 | `--tile-kv` | `int` | `64` | KV tile cols. |
-| `--sm` | `int` | `90` | Target SM version as integer (e.g. `90` for SM_90). Controls whether `CausalMaskOp` and `DropoutMaskOp` are emitted. |
+| `--sm` | `int` | `90` | Target SM version as integer. Stamped as `sm` on emitted `tile.mma`; selects the SM<120 matmul lowering vs. the SM120 canonical-recovery path. |
+| `--canonical-recovery-only` | `bool` | `false` | Verify/recover canonical SM120 tensor reductions into Graph IR without lowering (the SM120 builder runs this first). |
+
+> **Corrected 2027-01-01.** The `--sm` row used to say it "controls whether
+> `CausalMaskOp` and `DropoutMaskOp` are emitted". No such ops exist in the
+> pass; causal/window masking is `tessera_attn.boundary_mask` and dropout is
+> `tessera_attn.block_dropout`, both driven by the op's attributes (below).
 
 #### Input IR contract
 
@@ -602,14 +734,23 @@ tile.wait_async
   `schedule.mesh.region` are fully replaced by a KV-block `scf.for` carrying
   output accumulation, running maximum, running normalization sum,
   producer/consumer pipeline state, and boundary offset.
-- Rank-4 distributed batch/head attention and dynamic shapes are retained
-  fail-closed for a later distribution-owned lowering; they are not silently
-  represented by the rank-2 contract.
+- Rank-4 distributed batch/head attention and dynamic shapes are not
+  represented by the rank-2 contract: the pattern declines them, and the
+  pass then **fails** with a `[TILE_IR_LOWERING]` diagnostic naming the op
+  and `sm_<N>` rather than reporting a partially lowered module (Decision #21).
+  The same residual check covers `tessera.matmul`, `tessera.control_*`,
+  `tessera_attn.backward` and `schedule.prefetch`.
 - Deterministic NVIDIA backward launch descriptors must declare
   `workspace_owner = "output_element"`; split-workspace ownership remains an
   architecture-owned runtime contract.
-- `tessera.matmul` ops inside `schedule.mesh.region` are fully replaced by `tile.async_copy` + `tile.mma`.
-- `tessera.flash_attn` ops outside `schedule.mesh.region` are left unchanged (handled differently — should not exist after `DistributionLoweringPass`).
+- For `--sm` < 120, `tessera.matmul` ops are fully replaced by `tile.async_copy` + `tile.mma`.
+
+> **Corrected 2027-01-01.** Earlier revisions said unsupported rank-4/dynamic
+> attention is "retained … for a later distribution-owned lowering" and that
+> `tessera.flash_attn` outside `schedule.mesh.region` is "left unchanged". The
+> pass now refuses any surviving supported source op with a hard error, and
+> the flash-attention pattern matches on operand rank/shape, not on an
+> enclosing mesh region.
 
 ---
 
@@ -617,7 +758,7 @@ tile.wait_async
 
 **File:** `src/compiler/tile_opt_fa4/lib/WarpSpecializationPass.cpp`  
 **CLI flag:** `--tessera-warp-specialization`  
-**Pipeline position:** 5 (GPU pipeline only)
+**Pipeline position:** §2.2 step 14 (GPU pipelines only)
 
 #### Purpose
 
@@ -637,13 +778,25 @@ WGMMA warp specialization model on SM_90+.
 
 #### Output IR contract
 
-- Function body split into `tessera.schedule.warp` regions stamped with
-  `tile.warp_role = "producer"` / `"consumer"` and a shared `tile.pipeline` id.
+- Function body split into registered `schedule.warp` regions whose `role`
+  property is `"producer"` / `"consumer"`, each stamped with a shared
+  `tile.pipeline` id. The producer region yields its copied tiles and
+  `!tile.async_token`s as results, which the consumer region consumes.
+- A `tile.mbarrier.init` carrying both logical roles is created ahead of the
+  regions, with the `tile.alloc` SMEM/TMEM buffers; `tile.cta_sync` and the
+  matching `tile.dealloc`s follow them.
 - Each warp region owns a `tile.pipeline_init` SSA value
   (`!tile.pipeline_state`, with `depth`/`stage`/`phase`/`role` attributes);
   cross-role ordering flows through `tile.pipeline_advance` operands.
 - `tile.async_copy` and `tile.wait_async` ops enclosed in the `producer` region.
 - `tessera_attn.*` compute ops and `tile.mma` ops enclosed in the `consumer` region.
+
+> **Corrected 2027-01-01.** The region op was documented as
+> `tessera.schedule.warp {tile.warp_role = ...}`. The pass emits
+> `schedule.warp` with a `role` property and deliberately does not duplicate
+> the role as a `tile.warp_role` marker
+> (`WarpSpecializationPass.cpp::stampPipelineMarkers`; lit evidence
+> `tests/tessera-ir/phase3/warpspec_async_token.mlir`).
 
 #### Key design contract
 
@@ -660,16 +813,19 @@ tile.wait_async
 
 **After:**
 ```mlir
-tessera.schedule.warp {tile.warp_role = "producer", tile.pipeline = "pipe0"} {
-  %ps = tile.pipeline_init {depth = 2, stage = 0, phase = 0, role = "producer"} : !tile.pipeline_state
-  %q_tile, %tok = tile.async_copy %Q {tile_rows = 64, tile_cols = 64}
+%mbar = tile.mbarrier.init with %producer_role, %consumer_role {tile.pipeline = "warpspec.0", ...}
+%prod:2 = "schedule.warp"() <{role = "producer"}> ({
+  %ps = tile.pipeline_init {role = "producer", phase = 1, ...} : !tile.pipeline_state
+  %q_tile, %tok = tile.async_copy %Q {tile_rows = 64, tile_cols = 64} ...
   %ps1 = tile.pipeline_advance %ps, %tok : !tile.pipeline_state
-}
-tessera.schedule.warp {tile.warp_role = "consumer", tile.pipeline = "pipe0"} {
-  %ps = tile.pipeline_init {depth = 2, stage = 0, phase = 1, role = "consumer"} : !tile.pipeline_state
-  %scores = tessera_attn.scaled_dot_product %q_tile, %k_tile scale = 0.125 : ...
+  schedule.yield %q_tile, %tok
+}) {tile.pipeline = "warpspec.0"}
+"schedule.warp"() <{role = "consumer"}> ({
+  %ps = tile.pipeline_init {role = "consumer", phase = 0, ...} : !tile.pipeline_state
+  %scores = tessera_attn.scaled_dot_product %prod#0, %k_tile scale = 0.125 : ...
   %ps1 = tile.pipeline_advance %ps, %scores : !tile.pipeline_state
-}
+  schedule.yield
+}) {tile.pipeline = "warpspec.0"}
 ```
 
 ---
@@ -678,11 +834,21 @@ tessera.schedule.warp {tile.warp_role = "consumer", tile.pipeline = "pipe0"} {
 
 **File:** `src/compiler/tile_opt_fa4/lib/AsyncCopyLoweringPass.cpp`  
 **CLI flag:** `--tessera-async-copy-lowering`  
-**Pipeline position:** 6 (GPU pipeline only)
+**Pipeline position:** §2.2 step 16 (GPU pipelines only)
 
 #### Purpose
 
-Lowers `tile.async_copy` ops to either TMA descriptor-based async copies (SM_90+) or `tessera.cp_async.*` ops (SM_80/86/89). The target SM version is read from the `tessera.target_sm` module attribute set by `@jit(target=GPUTargetProfile(...))`.
+Lowers `tile.async_copy` / `tile.wait_async` to Tile-dialect TMA ops (`--sm` ≥ 90) or to the `tile.cp_async.*` row-copy fallback (`--sm` < 90). The SM version comes from the pass's `--sm` option (default `90`); the per-SM pipeline builders thread their SM into it (§2.2). It does not read a module attribute.
+
+> **Corrected 2027-01-01.** §3.8–§3.11 used to document output ops that the
+> passes do not emit (`tessera.tma.async_copy`, `tessera.cp_async.cg`,
+> `tessera.nvgpu.wgmma.mma_async`, `tessera.tma.make_descriptor`,
+> `tessera.mbarrier.*`, `nvvm.kernel`) and an SM selection read from a
+> `tessera.target_sm` module attribute. The ops below are the registered
+> `tile.*` ODS ops (`src/compiler/ir/include/Tessera/Dialect/Tile/TileOps.td`)
+> and legal `func.call` boundaries the passes actually produce; SM selection
+> is the `--sm` pass option (or the `sm` attribute `TileIRLowering` stamps on
+> `tile.mma`).
 
 #### Input IR contract
 
@@ -690,20 +856,24 @@ Lowers `tile.async_copy` ops to either TMA descriptor-based async copies (SM_90+
 
 #### Output IR contract
 
-**For SM_90+:**
+**For `--sm` ≥ 90:**
 ```mlir
-tessera.tma.async_copy %descriptor, %smem_buf, %mbarrier : ...
+%desc = tile.tma.descriptor %src {tile_rows = 64, tile_cols = 64, source_shape = ...} : !tile.tma_descriptor
+%tile, %tok = tile.tma.copy_async %desc, %barrier, %coords... {mbarrier_slot = 0, expect_tx = ..., coordinate_count = 2}
+tile.mbarrier.wait ...   // replaces tile.wait_async
 ```
 
-**For SM_80/86/89:**
+**For `--sm` < 90:**
 ```mlir
-tessera.cp_async.cg %smem_buf, %gmem_ptr {size = 16} : ...
+tile.cp_async.copy_row ...
+tile.cp_async.commit_group
+tile.cp_async.wait_all   // replaces tile.wait_async
 ```
 
 #### Invariants
 
 - All `tile.async_copy` ops are replaced.
-- `tile.wait_async` ops are replaced by appropriate barrier ops (`tessera.tma.wait_async` or `tessera.cp_async.wait_group`).
+- `tile.wait_async` ops are replaced by `tile.mbarrier.wait` (TMA path) or `tile.cp_async.wait_all` (cp.async path).
 
 ---
 
@@ -711,43 +881,43 @@ tessera.cp_async.cg %smem_buf, %gmem_ptr {size = 16} : ...
 
 **File:** `src/compiler/codegen/tessera_gpu_backend_NVIDIA/NVWGMMALoweringPass.cpp`  
 **CLI flag:** `--tessera-nvwgmma-lowering`  
-**Pipeline position:** 7 (GPU pipeline only)
+**Pass options:** `--sm=<int>` (default `90`)  
+**Pipeline position:** §2.2 step 17 (SM_90 GPU pipelines only)
 
 #### Purpose
 
-Lowers `tile.mma` ops to WGMMA (Warpgroup Matrix Multiply Accumulate) inline PTX (`tessera.nvgpu.wgmma.mma_async`) for SM_90+, or falls back to legacy WMMA for SM_80/86/89.
+Lowers `tile.mma` ops to a legal `func.call` boundary naming the WGMMA backend symbol (SM ≥ 90) or the legacy WMMA symbol (SM < 90). The call is kept until a real NVVM/NVGPU WGMMA op model is registered, so no unregistered pseudo target op escapes the pipeline. The SM is the `sm` attribute on the `tile.mma` (stamped by `TileIRLoweringPass`), else the `--sm` option. The per-SM builders run this pass only for SM_90.
 
 #### Input IR contract
 
-- `tile.mma` ops inside warp-specialized consumer regions.
-- `tessera.target_sm` module attribute present.
+- `tile.mma` ops inside warp-specialized consumer regions, with two or three data operands.
 
 #### Output IR contract
 
-**SM_90+ (WGMMA):**
+**SM ≥ 90 (WGMMA):**
 ```mlir
-tessera.nvgpu.wgmma.mma_async %a_desc, %b_desc, %c_acc
-    {m = 64, n = 64, k = 16, dtype = "bf16"} : ...
+%c = func.call @tessera_nvidia_wgmma_mma_async_bf16_m64n64k16(%a, %b, ...)   // _f16_ for f16 operands
+    {tessera.nvidia.shape = "m64n64k16", tessera.nvidia.dtype_ab = "bf16", tessera.nvidia.dtype_c = "f32"}
 ```
 
-**SM_80/86/89 (WMMA fallback):**
+**SM < 90 (WMMA fallback):**
 ```mlir
-tessera.nvgpu.wmma.mma %a_frag, %b_frag, %c_frag
-    {m = 16, n = 16, k = 16, dtype = "bf16"} : ...
+%c = func.call @tessera_nvidia_wmma_mma_sync_bf16_m16n16k16(%a, %b, ...)
+    {tessera.nvidia.shape = "m16n16k16", tessera.nvidia.dtype_ab = "bf16"}
 ```
 
 #### Invariants
 
-- All `tile.mma` ops replaced by hardware-specific MMA intrinsics.
-- SM version gating is strict: no WGMMA ops emitted when `tessera.target_sm < 90`.
+- All matched `tile.mma` ops are replaced by the backend `func.call`; a private declaration is added once per symbol.
+- SM version gating is strict: no WGMMA symbol is emitted for SM < 90.
 
 ---
 
 ### 3.10 `NVTMADescriptorPass`
 
 **File:** `src/compiler/codegen/tessera_gpu_backend_NVIDIA/NVTMADescriptorPass.cpp`  
-**CLI flag:** `--tessera-nvtma-descriptor`  
-**Pipeline position:** 8 (GPU pipeline only)
+**CLI flag:** `--tessera-nvtma-descriptor` (runs nested on `func.func`)  
+**Pipeline position:** §2.2 step 18 (GPU pipelines only)
 
 #### Purpose
 
@@ -755,28 +925,24 @@ Hoists TMA descriptor setup to the kernel preamble and assigns mbarrier slots. T
 
 #### Key design contract
 
-TMA descriptors are generated **once per kernel**, not once per tile. `cp.async.bulk.tensor` calls in the tile loop reference the descriptor; they do not rebuild it.
+TMA descriptors are generated **once per kernel**, not once per tile (Decision #9). The pass collects `tile.tma.descriptor` ops, deduplicates them by `(src, tile_rows, tile_cols)`, and hoists one descriptor per unique key to the entry block; `tile.tma.copy_async` in the tile loop references the hoisted descriptor and does not rebuild it. Hoisting requires a kernel entry-block argument as the descriptor source and fails with a diagnostic otherwise.
 
 #### Input IR contract
 
-- `tessera.tma.async_copy` ops referencing tensor operands.
+- `tile.tma.descriptor` / `tile.tma.copy_async` ops emitted by `AsyncCopyLoweringPass`.
 
 #### Output IR contract
 
-- TMA descriptor setup ops hoisted to kernel preamble.
-- `cp.async.bulk.tensor.1d` (or 2d/3d) emitted in tile loop.
-- `mbarrier.init`, `mbarrier.arrive`, `mbarrier.wait` sequences inserted at correct points.
+- One hoisted descriptor per unique key in the kernel preamble, with `tile.mbarrier.init` for its slots.
+- Each TMA barrier site (init and arrive for one slot) stamped with the same typed `#tile.barrier` (kind `tma`, transaction byte count `expect`) and `tile.barrier_id`, which `TileDataflowLegalityPass(Final)` checks for kind consistency and arrival-count == init-count.
 
 **Kernel preamble example:**
 ```mlir
 // Preamble (hoisted by NVTMADescriptorPass)
-%q_desc = tessera.tma.make_descriptor %Q_global {tile_shape = [64, 64]} : ...
-%mbar_0 = tessera.mbarrier.init {count = 1} : ...
+tile.mbarrier.init ... {slots = 2}
 
 // In tile loop (after hoisting)
-tessera.tma.bulk_copy %q_desc, %smem_q, %mbar_0 : ...
-tessera.mbarrier.arrive %mbar_0 : ...
-tessera.mbarrier.wait %mbar_0 {phase = 0} : ...
+tile.tma.copy_async %Q_desc {mbarrier_slot = 0, expect_tx = 8192}
 ```
 
 ---
@@ -785,29 +951,30 @@ tessera.mbarrier.wait %mbar_0 {phase = 0} : ...
 
 **File:** `src/compiler/codegen/tessera_gpu_backend_NVIDIA/NVFlashAttnKernelEmitter.cpp`  
 **CLI flag:** `--tessera-nvflash-attn-emitter`  
-**Pipeline position:** 9 (GPU pipeline only)
+**Pass options:** `--sm` (default `90`), `--tile-q` (`64`), `--tile-kv` (`64`), `--warps` (`4`)  
+**Pipeline position:** §2.2 step 20 (SM_90 GPU pipelines only)
 
 #### Purpose
 
-Finalises the FA-4 kernel. Resolves the attention scale sentinel (replaces the `1/sqrt(D)` placeholder with the concrete float value), emits the full mbarrier arrive/wait sequence for double-buffering, and attaches CUDA launch bounds as `nvvm.maxntidx` attributes.
+Finalises the SM_90 FA-4 kernel. Resolves the attention scale sentinel (replaces the `scale = -1.0` placeholder on `tessera_attn.scaled_dot_product` with `1/sqrt(d_k)` when `d_k` is static), emits the mbarrier arrive/wait sequence between produce/consume, and attaches launch-bound metadata.
 
 #### Input IR contract
 
 - Full warp-specialized, descriptor-hoisted FA-4 kernel with `tessera_attn.*` ops.
-- `tessera.flash_attn` `scale = -1.0` sentinel value indicating "auto-compute from head_dim".
+- `scale = -1.0` sentinel value indicating "auto-compute from head_dim".
 
 #### Output IR contract
 
-- `scale` sentinel resolved to concrete `1 / sqrt(head_dim)` float constant.
-- Complete mbarrier arrive/wait synchronisation sequence present for all double-buffer stages.
-- `nvvm.maxntidx` annotation attached to the kernel function: `warps_per_cta * 32` threads.
-- `nvvm.kernel` attribute set on the function to mark it as a CUDA kernel entry point.
+- `scale` sentinel resolved to a concrete `1 / sqrt(d_k)` f32 constant when the query's `d_k` dimension is static; for a dynamic `d_k` the sentinel is left for the runtime to resolve.
+- mbarrier arrive/wait synchronisation sequence present for the double-buffer stages.
+- `nvvm.maxntidx = warps * 32` and `nvvm.minctasm = 1` attached to the kernel function.
+- `tessera.nvidia.kernel` unit attribute marks kernel intent. `nvvm.kernel` is **not** set here: the function is still tensor-valued, and NVVM kernel annotations are valid only on LLVM functions after executable ABI materialization.
 
 #### Invariants
 
-- No `tessera_attn.scaled_dot_product` ops remain with a sentinel scale value.
+- No statically shaped `tessera_attn.scaled_dot_product` retains a sentinel scale.
 - All FA-4 attn ops are enclosed in a complete mbarrier synchronisation region.
-- The emitted kernel is directly translatable to PTX by LLVM's NVPTX backend.
+- The output is still Tessera Tile/Target IR, not NVVM; PTX is produced only by the NVIDIA backend's later executable lowering.
 
 ---
 
@@ -817,13 +984,14 @@ The following ordering constraints are hard requirements (violating them produce
 
 | Constraint | Reason |
 |-----------|--------|
-| `EffectAnnotation` before `DistributionLowering` | Distribution pass reads `tessera.effect` to identify gradient tensors for collective insertion. |
+| `EffectAnnotation` before `GPUCollectiveInsertion` | Collective insertion reads `tessera.effect` to identify gradient tensors needing `reduce_scatter`. (**Corrected 2027-01-01:** this row named `DistributionLowering` as the reader; that pass does not read `tessera.effect`. `EffectAnnotation` still runs first in every named pipeline.) |
 | `CanonicalizeTesseraIR` before `TilingPass` | Transpose flags must be folded before tiling to avoid tiling transposed ops incorrectly. |
 | `DistributionLowering` before `TileIRLowering` | Tile IR lowering operates on `schedule.mesh.region` bodies — these must exist before Tile IR lowering. |
 | `TileIRLowering` before `WarpSpecialization` | Warp specialization assigns roles to tile ops — these ops don't exist until after Tile IR lowering. |
 | `WarpSpecialization` before `AsyncCopyLowering` | Async copy lowering converts `tile.async_copy` inside producer regions — the regions must exist first. |
-| `AsyncCopyLowering` before `NVTMADescriptor` | TMA descriptor hoisting operates on `tessera.tma.async_copy` ops — these are emitted by async copy lowering. |
+| `AsyncCopyLowering` before `NVTMADescriptor` | TMA descriptor hoisting operates on `tile.tma.descriptor` / `tile.tma.copy_async` ops — these are emitted by async copy lowering. |
 | `NVWGMMALowering` before `NVFlashAttnKernelEmitter` | Kernel emitter finalises mbarrier slots, which depend on the WGMMA op structure. |
+| `WarpSpecialization` before `TileDataflowLegality(PreLowering)`; `NVTMADescriptor` before `TileDataflowLegality(Final)` | The legality gates check the warp-spec markers and the typed `#tile.barrier` markers those passes emit. |
 
 ---
 
@@ -835,10 +1003,10 @@ The following ordering constraints are hard requirements (violating them produce
 | Graph IR → canonicalised Graph IR | `tessera.*` chains | fused `tessera.*` | `CanonicalizeTesseraIRPass` |
 | Graph IR → Schedule IR | `tessera.shard` attrs | `schedule.mesh.*` | `DistributionLoweringPass` |
 | Schedule IR → Tiled Graph IR (x86) | `tessera.matmul` | `scf.for + tensor.*` | `TilingPass` |
-| Tiled Graph IR → x86 calls | `tessera.matmul/fused_epilogue` | `func.call @tessera_x86_*` | `TileToX86Pass` |
+| Tiled Graph IR → x86 calls | `tessera.matmul/fused_epilogue` + registered x86 families | `func.call @tessera_x86_*` + `tessera_x86.abi_call` | `TileToX86Pass` |
 | Schedule IR → Tile IR (GPU) | `schedule.mesh.region + tessera.flash_attn` | `tile.* + tessera_attn.*` | `TileIRLoweringPass` |
-| Tile IR → Warp-specialised IR | `tile.*` | `tessera.schedule.warp + tessera.queue.*` | `WarpSpecializationPass` |
-| Warp IR → TMA/cp.async IR | `tile.async_copy` | `tessera.tma.*` or `tessera.cp_async.*` | `AsyncCopyLoweringPass` |
-| TMA IR → WGMMA PTX IR | `tile.mma` | `tessera.nvgpu.wgmma.*` | `NVWGMMALoweringPass` |
-| WGMMA IR → kernel IR | `tessera.tma.*` scattered | hoisted descriptors + mbarriers | `NVTMADescriptorPass` |
-| Kernel IR → final PTX-ready IR | sentinel scale, partial barriers | concrete values + full mbarrier seq | `NVFlashAttnKernelEmitter` |
+| Tile IR → Warp-specialised IR | `tile.*` | `schedule.warp {role}` + `tile.pipeline_*` SSA + `tile.mbarrier.init` | `WarpSpecializationPass` |
+| Warp IR → TMA/cp.async IR | `tile.async_copy` | `tile.tma.*` or `tile.cp_async.*` | `AsyncCopyLoweringPass` |
+| TMA IR → WGMMA call boundary | `tile.mma` | `func.call @tessera_nvidia_{wgmma,wmma}_*` | `NVWGMMALoweringPass` |
+| WGMMA IR → kernel IR | `tile.tma.*` scattered | hoisted descriptors + mbarriers | `NVTMADescriptorPass` |
+| Kernel IR → finalised SM_90 kernel IR | sentinel scale, partial barriers | concrete values + full mbarrier seq + launch bounds | `NVFlashAttnKernelEmitter` |

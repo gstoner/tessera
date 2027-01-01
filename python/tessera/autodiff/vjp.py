@@ -1121,25 +1121,53 @@ def vjp_embedding(dout, table, ids, **_):
 
 
 @_vjp("layer_norm")
-def vjp_layer_norm(dout, x, *, eps=1e-5, **_):
-    """Forward (no affine): y = (x - mean) / sqrt(var + eps).
+def vjp_layer_norm(dout, x, gamma=None, beta=None, *, eps=1e-5, **_):
+    """Forward: y = xhat * gamma + beta, xhat = (x - mean) / sqrt(var + eps).
 
-    Standard layernorm gradient w.r.t. x along the last axis.
+    Mirrors ``ops.layer_norm(x, gamma=None, beta=None, eps=1e-5)``: mean and
+    variance run over the last axis, and ``gamma`` / ``beta`` are each
+    optional, broadcasting against ``x``. The cotangent tuple has one entry
+    per operand the tape recorded — ``(dx,)``, ``(dx, dgamma)`` or
+    ``(dx, dgamma, dbeta)`` — and an omitted operand (a ``None`` placeholder
+    the tape keeps so ``beta=`` without ``gamma`` stays slot-aligned) gets a
+    ``None`` cotangent.
+
+    The ``gamma`` / ``beta`` positional slots are load-bearing beyond this
+    rule: ``tape.promote_operand_kwargs`` reads them to turn the keyword
+    spelling ``layer_norm(x, gamma=g, beta=b)`` into recorded operands.
+    Before they existed the positional spelling raised ``TypeError`` and the
+    keyword spelling returned a *silently wrong* gradient (dx as if
+    gamma == 1, and no gamma/beta gradient at all).
     """
     axis = -1
+    x = np.asarray(x)
+    dout = np.asarray(dout)
     n = x.shape[axis]
     mu = x.mean(axis=axis, keepdims=True)
     centered = x - mu
     var = (centered * centered).mean(axis=axis, keepdims=True)
     inv_std = 1.0 / np.sqrt(var + eps)
-    y = centered * inv_std
+    xhat = centered * inv_std
+
+    # Cotangent reaching xhat: dout scaled by gamma when present.
+    dxhat = dout if gamma is None else dout * np.asarray(gamma)
 
     # Standard derivation:
-    #   dx = (1/n) * inv_std * (n*dout - sum(dout) - y * sum(dout * y))
-    sum_dout = dout.sum(axis=axis, keepdims=True)
-    sum_dout_y = (dout * y).sum(axis=axis, keepdims=True)
-    dx = (1.0 / n) * inv_std * (n * dout - sum_dout - y * sum_dout_y)
-    return (dx,)
+    #   dx = (1/n) * inv_std * (n*dxhat - sum(dxhat) - xhat * sum(dxhat * xhat))
+    sum_dxhat = dxhat.sum(axis=axis, keepdims=True)
+    sum_dxhat_xhat = (dxhat * xhat).sum(axis=axis, keepdims=True)
+    dx = (1.0 / n) * inv_std * (n * dxhat - sum_dxhat - xhat * sum_dxhat_xhat)
+
+    grads: list = [dx]
+    if gamma is not None or beta is not None:
+        # The tape recorded a gamma slot (possibly a None placeholder).
+        grads.append(
+            None if gamma is None
+            else _sum_to_shape(dout * xhat, np.shape(gamma))
+        )
+    if beta is not None:
+        grads.append(_sum_to_shape(dout, np.shape(beta)))
+    return tuple(grads)
 
 
 @_vjp("rmsnorm")
